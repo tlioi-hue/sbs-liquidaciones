@@ -1578,10 +1578,20 @@ function dniDe(c) { const d = normCuil(c); return d.length === 11 ? d.slice(2, 1
 // 1) CUIL exacto · 2) mismo DNI (CUIL con el DNI en su lugar) · 3) apellido y nombre exactos ·
 // 4) todas las palabras del registro de Personal están en la fila de la planilla (ej: "Berrueta, Maia" en
 //    "Berrueta Mejias, Maia Anabela"), o lo mismo con apellido y nombre invertidos. Solo si hay un único candidato.
+// El CUIL manda: si la fila trae un CUIL válido y la persona del padrón tiene otro (que no sea un error de tipeo:
+// mismo DNI o hasta 2 dígitos distintos), NO es la misma persona, aunque coincidan apellido y nombre.
+function cuilCompatible(cuilFila, per) {
+  const a = normCuil(cuilFila), b = normCuil(per?.cuil);
+  if (a.length !== 11 || b.length !== 11) return true;
+  if (a.slice(2, 10) === b.slice(2, 10)) return true;
+  let dif = 0; for (let i = 0; i < 11; i++) if (a[i] !== b[i]) dif++;
+  return dif <= 2;
+}
 function buscarPersonaPlanilla(apellido, nombre, cuil) {
-  const c = normCuil(cuil), dni = dniDe(c), L = APP.personal || [];
-  if (c.length === 11) { const p = L.find(x => normCuil(x.cuil) === c); if (p) return p; }
-  if (dni) { const m = L.filter(x => dniDe(x.cuil) === dni); if (m.length === 1) return m[0]; }
+  const c = normCuil(cuil), dni = dniDe(c), T = APP.personal || [];
+  if (c.length === 11) { const p = T.find(x => normCuil(x.cuil) === c); if (p) return p; }
+  if (dni) { const m = T.filter(x => dniDe(x.cuil) === dni); if (m.length === 1) return m[0]; }
+  const L = T.filter(x => cuilCompatible(c, x));   // por nombre solo entran quienes no tienen un CUIL distinto al de la fila
   const nn = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/).filter(w => w.length > 1);
   const ap = nn(apellido), no = nn(nombre);
   if (!ap.length) return null;
@@ -1591,6 +1601,23 @@ function buscarPersonaPlanilla(apellido, nombre, cuil) {
   const cand = L.filter(x => { const xa = nn(x.apellido), xn = nn(x.nombre);
     return xa.length && xn.length && xa.every(w => fila.has(w)) && xn.every(w => fila.has(w)) && (xa.some(w => ap.includes(w)) || xa.some(w => no.includes(w))); });
   return cand.length === 1 ? cand[0] : null;
+}
+
+// Persona del padrón para una fila de planilla de servicio fijo. El CUIL manda siempre; el apellido solo se usa si no hay
+// CUIL que coincida, y ante dos personas con el mismo apellido se queda con la del lugar (nunca "la primera que aparezca").
+function buscarPersonaFija(apellido, nombre, cuil, lugarId) {
+  const L = APP.personal || [], c = normCuil(cuil);
+  if (c.length === 11) { const p = L.find(x => normCuil(x.cuil) === c); if (p) return p; }
+  const t = buscarPersonaPlanilla(apellido, nombre, cuil); if (t) return t;
+  const nn = v => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  const ap = nn(apellido), n1 = nn(nombre).split(/\s+/)[0];
+  if (!ap) return null;
+  let cand = L.filter(x => nn(x.apellido) === ap && cuilCompatible(c, x));
+  if (n1) { const conNombre = cand.filter(x => !x.nombre || nn(x.nombre).split(/\s+/)[0] === n1); cand = conNombre; }
+  if (cand.length <= 1) return cand[0] || null;
+  const delLugar = cand.filter(x => x.lugar_fijo === lugarId); if (delLugar.length === 1) return delLugar[0];
+  const fijos = cand.filter(x => x.area === 'Servicios Fijos'); if (fijos.length === 1) return fijos[0];
+  return null;   // homónimos que no se pueden distinguir: queda como persona nueva para revisar a mano
 }
 
 // Cuenta las filas que dependen de una persona (para el borrado y para elegir el registro a conservar).
@@ -2209,8 +2236,10 @@ window.guardarPersonaManualExt = async function(evId, fechaId) {
     if (!persona) {
       const sinCuil = busq.split('—')[0].trim();
       const [ape, nom] = sinCuil.split(',').map(s => (s||'').trim().toLowerCase());
-      persona = APP.personal.find(p =>
+      const cands = APP.personal.filter(p =>
         p.apellido.toLowerCase() === ape && (!nom || p.nombre.toLowerCase() === nom));
+      if (cands.length > 1) { alert(`Hay ${cands.length} personas que coinciden con "${sinCuil}".\nElegí la opción de la lista, que trae el CUIL, para no confundirlas.`); return; }
+      persona = cands[0] || null;
     }
     if (!persona) { alert(`No encontré "${busq}" en el sistema.\nElegí una opción de la lista o dejá el buscador vacío y creá la persona abajo.`); return; }
   } else {
@@ -4713,13 +4742,7 @@ window.confirmarImport = async function() {
       if (!persona && fp.cuil) {
         persona = APP.personal.find(x => x.cuil && x.cuil.replace(/\D/g,'') === fp.cuil.replace(/\D/g,''));
       }
-      if (!persona && fp.apellido) {
-        persona = APP.personal.find(x =>
-          x.apellido.toLowerCase() === fp.apellido.toLowerCase() &&
-          x.nombre.toLowerCase() === fp.nombre.toLowerCase()
-        );
-      }
-      if (!persona) persona = buscarPersonaPlanilla(fp.apellido, fp.nombre, fp.cuil);
+      if (!persona) persona = buscarPersonaPlanilla(fp.apellido, fp.nombre, fp.cuil);   // el CUIL manda; por nombre solo si es único y no contradice el CUIL
       if (persona) {
         presRows.push({ fecha_id: fechaId, persona_id: persona.id, posicion: fp.posicion, _f: fp, ...(d.modo === 'ext' && fp.monto !== null && fp.monto !== undefined && fp.monto !== '' ? { monto: Math.round(+fp.monto) } : {}) });
       } else if (!noCargados.some(x => x.f === fp)) noCargados.push({ f: fp, motivo: 'no se encontró en Personal' });
@@ -5016,10 +5039,13 @@ function parseCBU(rows) {
       porCuil = !!persona;
     }
     if (!persona && apellidoExcel) {
-      persona = APP.personal.find(p =>
-        p.apellido.toLowerCase() === apellidoExcel &&
-        (!nombreExcel || p.nombre.toLowerCase().startsWith(nombreExcel.split(' ')[0]))
-      );
+      // Sin CUIL que coincida: por nombre solo si hay un único candidato y su CUIL no contradice al del Excel. Nunca "el primero".
+      persona = buscarPersonaPlanilla(row[cApellido], row[cNombre], cuil);
+      if (!persona) {
+        const c = APP.personal.filter(p => p.apellido.toLowerCase() === apellidoExcel && cuilCompatible(cuil, p) &&
+          (!nombreExcel || p.nombre.toLowerCase().startsWith(nombreExcel.split(' ')[0])));
+        if (c.length === 1) persona = c[0];
+      }
     }
 
     if (!persona) {
@@ -5126,10 +5152,10 @@ window.reemplazarCBU = async function() {
   document.getElementById('cbu-preview').insertAdjacentHTML('afterbegin', `<div class="alert ${fallas.length ? 'alert-warn' : 'alert-ok'}" style="margin-bottom:10px"><i class="ti ti-check-circle"></i> ${ok} CBU reemplazado${ok !== 1 ? 's' : ''}.${fallas.length ? ` No se pudieron guardar: ${fallas.join(', ')}.` : ''} Volvé a subir el Excel para verificar.</div>`);
 };
 // ══════════════════════════════════════════════
-// SERVICIOS FIJOS — Teatro Colón, Campo de Polo, Ecoparque, Mafalda Inmersiva
+// SERVICIOS FIJOS — Teatro Colón, Campo de Polo, Mafalda Inmersiva (Ecoparque hasta octubre de 2026, Teatro San Martín hasta septiembre)
 // ══════════════════════════════════════════════
 const LUGARES_FIJOS = [
-  { id: 'ecoparque',     nombre: 'Ecoparque',       posiciones: ['Orientador', 'Supervisor'] },
+  { id: 'ecoparque',     nombre: 'Ecoparque',       posiciones: ['Orientador', 'Supervisor'], hasta: '2026-10' },   // servicio terminado: vigente hasta octubre de 2026
   { id: 'teatro-colon',  nombre: 'Teatro Colón',    posiciones: ['Boletero', 'Supervisor'] },
   { id: 'campo-de-polo', nombre: 'Campo de Polo',   posiciones: ['Franquero'] },
   { id: 'teatro-san-martin', nombre: 'Teatro San Martín', posiciones: ['Boletero'], hasta: '2026-09' },   // servicio terminado: vigente hasta septiembre de 2026
@@ -8566,10 +8592,7 @@ function parsePlanillaFijaPDF_Colon(pdfRows, mesId, lugarId) {
 
     if (!apellido) continue;
 
-    const per = APP.personal.find(p =>
-      (cuil && p.cuil && p.cuil.replace(/\D/g,'') === cuil) ||
-      (p.apellido.toLowerCase() === apellido.toLowerCase())
-    );
+    const per = buscarPersonaFija(apellido, nombre, cuil, lugarId);
 
     personas.push({
       _id: uid(), apellido, nombre, cuil, posicion: per?.posicion || '',
@@ -8658,11 +8681,8 @@ function parsePlanillaFijaPDF_SinCuil(pdfRows, mesId, lugarId) {
     });
 
     const cuilN = normCuil(cuil);
-    const per = (cuilN.length >= 8 ? APP.personal.find(p => normCuil(p.cuil) === cuilN) : null)
-      || APP.personal.find(p =>
-           p.apellido.toLowerCase() === apellido.toLowerCase() &&
-           (!nombre || !p.nombre || p.nombre.toLowerCase().split(' ')[0] === nombre.toLowerCase().split(' ')[0])
-         );
+    const per = (cuilN.length >= 8 && cuilN.length < 11 ? APP.personal.find(p => normCuil(p.cuil) === cuilN) : null)
+      || buscarPersonaFija(apellido, nombre, cuil, lugarId);
 
     const posFinal = posicionDetectada || per?.posicion || '';
     // En lugares de dos columnas (Ecoparque), ubicar el total en la columna de su posición:
@@ -8723,10 +8743,7 @@ function parsePlanillaFijaPDF_Polo(pdfRows, mesId, lugarId) {
       if (/^\$[\d.,]+$/.test(txt)) jornadas++;
     });
 
-    const per = APP.personal.find(p =>
-      (p.cuil && p.cuil.replace(/\D/g,'') === cuil) ||
-      p.apellido.toLowerCase() === apellido.toLowerCase()
-    );
+    const per = buscarPersonaFija(apellido, nombre, cuil, lugarId);
 
     personas.push({
       _id: uid(), apellido, nombre, cuil, posicion: per?.posicion || '',
@@ -8877,10 +8894,7 @@ function parsePlanillaFija(rows, mesId, lugarId) {
     if (!apellido) continue;
 
     const posicionMapeada = posicion ? mapToTarifario(posicion, areaLugar) : '';
-    const per = APP.personal.find(p =>
-      (cuil && p.cuil && p.cuil.replace(/\D/g,'') === cuil) ||
-      (p.apellido.toLowerCase() === apellido.toLowerCase() && (!nombre || p.nombre.toLowerCase().startsWith(nombre.toLowerCase().split(' ')[0].toLowerCase())))
-    );
+    const per = buscarPersonaFija(apellido, nombre, cuil, lugarId);
 
     personas.push({
       _id: uid(), apellido, nombre, cuil, posicion: posicionMapeada || posicion,
@@ -9288,6 +9302,17 @@ window.liquidarLugarFijo = async function(mesId, lugarId) {
   const presentes = mes.presentes?.[lugarId] || [];
   if (!presentes.length) { alert('No hay presentes cargados para este lugar.'); return; }
 
+  // Red de seguridad antes de liquidar: el CUIL de la planilla manda sobre el vínculo guardado con Personal.
+  let reVinc = 0; const choque = [];
+  for (const p of presentes) {
+    const c = normCuil(p.cuil); if (c.length !== 11) continue;
+    const porCuil = APP.personal.find(x => normCuil(x.cuil) === c), act = APP.personal.find(x => x.id === p.personaId);
+    if (porCuil && porCuil.id !== p.personaId) { p.personaId = porCuil.id; reVinc++; }
+    else if (!porCuil && act && !cuilCompatible(c, act)) choque.push(`${p.apellido}, ${p.nombre} (CUIL ${c} en la planilla) está vinculada a ${act.apellido}, ${act.nombre} (CUIL ${act.cuil})`);
+  }
+  if (reVinc) saveMesesFijos(meses);
+  if (choque.length) { alert('No se liquidó: hay personas vinculadas a alguien con otro CUIL.\n\n' + choque.join('\n') + '\n\nQuitalas de la lista y volvé a agregarlas (o corregí el CUIL en Personal) antes de liquidar.'); return; }
+
   const rows = [], sinTarifa = [];
   const dpLiq = dosPuestos(lugarId);
   const univLiq = APP.tarifario.filter(t => t.area === areaParaTarifa(lugar.nombre) || t.area === 'General');
@@ -9608,7 +9633,8 @@ window.exportDetalleLugarFijo = async function(mesId, lugarId) {
   if (!pres.length) { alert('Sin personas cargadas para exportar'); return; }
   const filas = pres.map(p => {
     const liq = liqs.find(l => l.persona_id === p.personaId);
-    const per = APP.personal.find(x => x.id === p.personaId) || APP.personal.find(x => x.id === liq?.persona_id);
+    const cF = normCuil(p.cuil);
+    const per = (cF.length === 11 ? APP.personal.find(x => normCuil(x.cuil) === cF) : null) || APP.personal.find(x => x.id === p.personaId) || APP.personal.find(x => x.id === liq?.persona_id);
     const [v1, v2] = valoresJornadaFijo(lugarId, p.posicion, liq);
     return { cuil: p.cuil || '', nombre: normExport(`${p.apellido} ${p.nombre}`), cbu: per?.cbu || '', periodo: mes.nombre,
       posicion: p.posicion || '', j1: p.jornadas || 0, j2: p.jornadasFinde || 0, v1, v2,
