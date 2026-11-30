@@ -325,7 +325,8 @@ table.cal th { font-size: 10.5px; color: var(--text2); font-weight: 600; } table
 table.cal td { height: 40px; border-radius: 7px; background: var(--card2); text-align: center; cursor: pointer; position: relative; font-size: 12px; }
 table.cal td span { position: absolute; top: 4px; left: 6px; font-size: 10.5px; color: var(--text2); }
 table.cal td em { font-style: normal; font-weight: 700; font-size: 12px; color: #1a6b36; display: block; margin-top: 12px; }
-table.cal td.p { background: #d9eedf; } table.cal td.fs:not(.p) { background: #f4f5f4; }
+table.cal td.p { background: #d9eedf; } table.cal td.fs:not(.p):not(.a) { background: #f4f5f4; }
+table.cal td.a, table.cal td.fer.a { background: #fbe3e3; } table.cal td em.au { color: #a11d21; }
 table.cal td.vac { background: none; cursor: default; } table.cal td.lk { cursor: not-allowed; }
 table.cal td:hover:not(.vac):not(.lk) { outline: 2px solid #a8d5b5; }
 @media (max-width: 900px) { .sv-kpis { grid-template-columns: 1fr 1fr; } }
@@ -6949,7 +6950,7 @@ const SERV_TIPOS = {
 };
 const S_SERV = { tab: 'cargas', mes: null };
 function servReg(tipo, periodo) { return (APP.servArena || []).find(x => x.id === `${tipo}-${periodo}`) || null; }
-function servData(tipo, periodo) { const r = servReg(tipo, periodo); return { personas: [], pres: {}, ...(r?.data || {}) }; }
+function servData(tipo, periodo) { const r = servReg(tipo, periodo); return { personas: [], pres: {}, aus: {}, ...(r?.data || {}) }; }   // aus: ausencias marcadas (mesa de entrada)
 async function servGuardar(tipo, periodo, data) {
   const reg = { id: `${tipo}-${periodo}`, tipo, periodo, data, updated_at: new Date().toISOString() };
   const { error } = await sb.from('servicios_arena').upsert(reg);
@@ -6999,7 +7000,7 @@ async function pgServicios(el, ac) {
         <select onchange="S_SERV.mes=this.value;render()">${meses.map(m => `<option value="${m}" ${m === periodo ? 'selected' : ''}>${mesLabel(m)}</option>`).join('')}</select>
         ${hist ? `<span class="badge bs" title="${mesLabel(periodo)} se liquidó con las planillas: sus números entran en los informes, pero no se vuelve a liquidar">Liquidado fuera de la plataforma</span>` : ''}
         ${!hist && tipo === 'cargas' ? `<button class="btn btn-primary" onclick="elegirShowCargas()"><i class="ti ti-calendar-check"></i> Cargar presentes</button>` : ''}
-        ${!hist && tipo === 'mesa' ? `<button class="btn btn-primary" onclick="marcarHabiles()" title="Marca de lunes a viernes; después destildás las ausencias"><i class="ti ti-calendar-check"></i> Lunes a viernes</button>` : ''}
+        ${!hist && tipo === 'mesa' ? `<button class="btn btn-primary" onclick="marcarHabiles()" title="Marca de lunes a viernes; después marcás las ausencias tocando el día"><i class="ti ti-calendar-check"></i> Lunes a viernes</button>` : ''}
         <button class="btn" onclick="agregarPersServ('${tipo}')" title="Agregar persona"><i class="ti ti-user-plus"></i></button>
         ${hist ? `<button class="btn" onclick="importarServ('${tipo}')" title="Importar desde la planilla"><i class="ti ti-clipboard"></i></button>` : ''}
         ${d.personas.length ? `<button class="btn" onclick="${tipo === 'cargas' ? 'excelCargas(0)' : 'excelMesa()'}" title="${tipo === 'cargas' ? 'Excel de liquidación del mes' : 'Excel de facturación y liquidación'}"><i class="ti ti-file-spreadsheet"></i> Excel</button>` : ''}
@@ -7126,34 +7127,35 @@ function htmlMesa() {
   const liq = liqs.length > 0, pag = liq && liqs.every(l => l.estado === 'pagado'), nP = d.personas.length || 1;
   const venta = (t.venta || 0) * nP, sueldo = liq ? liqs.reduce((a, l) => a + (l.total || 0), 0) : (t.sueldo || 0) * nP;
   const dias = d.personas.map(pid => (d.pres[pid] || []).length);
+  const nAus = d.personas.reduce((a, pid) => a + (d.aus?.[pid] || []).length, 0);
   if (!d.personas.length) return grillaVacia('mesa', periodo);
   const estado = hist ? ['Fuera de la plataforma', 'ok'] : liq ? ['Liquidada', 'ok'] : ['Sin liquidar', 'warn'];
   const acciones = hist ? 'con la planilla' : !liq ? `<button class="btn btn-sm btn-primary" style="margin-top:4px" onclick="liquidarMesa()">Liquidar el mes</button>`
     : !pag ? `<button class="btn btn-sm" style="margin-top:4px" onclick="deshacerServ('arena-mesa',0)" title="Deshacer la liquidación"><i class="ti ti-arrow-back-up"></i> Deshacer</button>` : '';
   const kpis = `<div class="sv-kpis">
-    ${svKpi('Días trabajados', `${dias.join(' / ') || '0'} <span style="font-size:13px;font-weight:500;color:var(--text2)">de ${habilesDe(periodo).length} hábiles</span>`, `${feriadosDe(periodo).size ? `${[...feriadosDe(periodo)].filter(f => { const w = dowDe(f); return w >= 1 && w <= 5; }).length} feriado${[...feriadosDe(periodo)].length !== 1 ? 's' : ''} en día de semana · ` : ''}se paga y factura el mensual completo`)}
+    ${svKpi('Días trabajados', `${dias.join(' / ') || '0'} <span style="font-size:13px;font-weight:500;color:var(--text2)">de ${habilesDe(periodo).length} hábiles</span>`, `${feriadosDe(periodo).size ? `${[...feriadosDe(periodo)].filter(f => { const w = dowDe(f); return w >= 1 && w <= 5; }).length} feriado${[...feriadosDe(periodo)].length !== 1 ? 's' : ''} en día de semana · ` : ''}${nAus ? `<span style="color:#a11d21;font-weight:600">${nAus} ausencia${nAus !== 1 ? 's' : ''}</span> · ` : ''}se paga y factura el mensual completo`)}
     ${svKpi('Facturación al Arena', venta ? fmt(venta) : '—', venta ? `con IVA ${fmt(Math.round(venta * 121) / 100)} · ${origenValor('MESA DE ENTRADA', periodo, 'venta')}` : origenValor('MESA DE ENTRADA', periodo, 'venta'))}
     ${svKpi('Liquidación (neto)', sueldo ? fmt(sueldo) : '—', liq ? 'liquidado' : origenValor('MESA DE ENTRADA', periodo, 'sueldo'))}
     ${svKpi('Estado del mes', estado[0], acciones, estado[1])}
   </div>`;
   const lk = hist ? false : liq, fer = feriadosDe(periodo), modoF = !!S_SERV.modoFer && !hist;
   const clickDia = (pid, f) => modoF ? `toggleFeriado('${f}')` : `togglePres('mesa','${pid}','${f}')`;
-  const cal = d.personas.map(pid => { const p = persDe(pid), fs = new Set(d.pres[pid] || []), ds = diasDelMes(periodo);
+  const cal = d.personas.map(pid => { const p = persDe(pid), fs = new Set(d.pres[pid] || []), as = new Set(d.aus?.[pid] || []), ds = diasDelMes(periodo);
     const off = (dowDe(ds[0]) + 6) % 7;
     const celdas = [...Array(off).fill(null), ...ds];
     const semanas = []; for (let i = 0; i < celdas.length; i += 7) semanas.push(celdas.slice(i, i + 7));
     return `<div class="card sv-card cal-card">
       <div class="cal-h"><div><div class="gnn">${esc2(nomPers(p))}</div><div class="gns">${p?.cuil || ''}${p && !p.cbu ? ' · <span style="color:#b45309">sin CBU</span>' : ''}</div></div>
-        <div class="cal-n"><b>${fs.size}</b> día${fs.size !== 1 ? 's' : ''}${hist || lk ? '' : ` <button class="gx" style="position:static;transform:none" title="Quitar del mes" onclick="quitarPersServ('mesa','${pid}')"><i class="ti ti-x"></i></button>`}</div></div>
+        <div class="cal-n"><b>${fs.size}</b> día${fs.size !== 1 ? 's' : ''}${as.size ? ` · <span style="color:#a11d21;font-weight:600">${as.size} ausencia${as.size !== 1 ? 's' : ''}</span>` : ''}${hist || lk ? '' : ` <button class="gx" style="position:static;transform:none" title="Quitar del mes" onclick="quitarPersServ('mesa','${pid}')"><i class="ti ti-x"></i></button>`}</div></div>
       <table class="cal"><thead><tr>${['L', 'M', 'M', 'J', 'V', 'S', 'D'].map((x, i) => `<th class="${i > 4 ? 'fs' : ''}">${x}</th>`).join('')}</tr></thead>
       <tbody>${semanas.map(w => `<tr>${[...w, ...Array(7 - w.length).fill(null)].map((f, i) => !f ? '<td class="vac"></td>'
-        : `<td class="${fs.has(f) ? 'p' : ''} ${i > 4 ? 'fs' : ''} ${fer.has(f) ? 'fer' : ''} ${(lk && !modoF) ? 'lk' : ''}" ${(lk && !modoF) ? '' : `onclick="${clickDia(pid, f)}"`} title="${fer.has(f) ? 'Feriado' : ''}"><span>${+f.slice(8)}</span>${fs.has(f) ? '<em>P</em>' : fer.has(f) ? '<em class="fe">Feriado</em>' : ''}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`; }).join('');
-  const barraCal = hist ? '' : `<div class="cal-bar"><span>Tocá un día para marcar o quitar la P.</span>
+        : `<td class="${fs.has(f) ? 'p' : as.has(f) ? 'a' : ''} ${i > 4 ? 'fs' : ''} ${fer.has(f) ? 'fer' : ''} ${(lk && !modoF) ? 'lk' : ''}" ${(lk && !modoF) ? '' : `onclick="${clickDia(pid, f)}"`} title="${as.has(f) ? 'Ausente' : fer.has(f) ? 'Feriado' : ''}"><span>${+f.slice(8)}</span>${fs.has(f) ? '<em>P</em>' : as.has(f) ? '<em class="au">A</em>' : fer.has(f) ? '<em class="fe">Feriado</em>' : ''}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`; }).join('');
+  const barraCal = hist ? '' : `<div class="cal-bar"><span>Tocá un día: una vez marca <b style="color:#1a6b36">P</b> (presente), otra vez <b style="color:#a11d21">A</b> (ausente) y otra lo deja vacío.</span>
     <button class="btn btn-sm ${modoF ? 'btn-primary' : ''}" onclick="S_SERV.modoFer=!S_SERV.modoFer;render()" title="Marcar o quitar feriados (trasladables, puentes)"><i class="ti ti-calendar-off"></i> ${modoF ? 'Terminar feriados' : 'Feriados'}</button></div>
     ${modoF ? '<div class="nota-proy" style="margin-bottom:8px"><i class="ti ti-calendar-off"></i> Modo feriados: tocá un día para marcarlo o quitarlo como feriado. Los fijos (1/1, 24/3, 2/4, 1/5, 25/5, 20/6, 9/7, 8/12, 25/12) ya vienen cargados; sumá los trasladables y puentes de cada año según el decreto.</div>' : ''}`;
   return `${!t.sueldo ? `<div class="alert alert-warn"><i class="ti ti-alert-triangle"></i> Falta el sueldo de "Mesa de entrada" en el Tarifario (Movistar Arena). <a href="#" onclick="crearPosServ('MESA DE ENTRADA');return false">Cargarlo</a></div>` : ''}${!t.venta ? `<div class="alert alert-warn"><i class="ti ti-alert-triangle"></i> Falta la venta mensual de ${mesLabel(periodo).toLowerCase()}. <a href="#" onclick="editarVentaMesa();return false">Cargarla</a></div>` : ''}
     ${kpis}${barraCal}<div class="cal-wrap">${cal}</div>
-    <details class="sv-help"><summary>¿Cómo se calcula?</summary>Mesa de entrada es mensualizada: se factura la venta mensual y se liquida el sueldo mensual neto del tarifario, completos, aunque en el mes haya trabajado menos días. El presentismo queda como respaldo. Tocá un día para marcar o quitar la P.</details>`;
+    <details class="sv-help"><summary>¿Cómo se calcula?</summary>Mesa de entrada es mensualizada: se factura la venta mensual y se liquida el sueldo mensual neto del tarifario, completos, aunque en el mes haya trabajado menos días. El presentismo queda como respaldo: tocá un día para marcar la P, tocalo de nuevo para marcar la A (ausente) y una vez más para dejarlo vacío. Las ausencias quedan registradas y salen en el Excel, pero no descuentan del mensual.</details>`;
 }
 function grillaVacia(tipo, periodo) {
   const ant = equipoAnterior(tipo, periodo), cfg = SERV_TIPOS[tipo];
@@ -7228,8 +7230,8 @@ window.marcarHabiles = async function() {
   if (liqsServ('arena-mesa', periodo).length) { toast('El mes ya está liquidado', 'err'); return; }
   const habiles = habilesDe(periodo);   // lunes a viernes, sin feriados
   if (Object.values(d.pres).some(x => x.length) && !confirm(`Se van a marcar los ${habiles.length} días hábiles de ${mesLabel(periodo).toLowerCase()} (lunes a viernes, sin feriados). Los días ya marcados se mantienen. ¿Seguir?`)) return;
-  d.personas.forEach(pid => { d.pres[pid] = [...new Set([...(d.pres[pid] || []), ...habiles])].sort(); });
-  if (await servGuardar('mesa', periodo, d)) { toast(`${habiles.length} días hábiles marcados. Destildá las ausencias en el calendario.`, 'ok'); render(); }
+  d.personas.forEach(pid => { const as = new Set(d.aus?.[pid] || []); d.pres[pid] = [...new Set([...(d.pres[pid] || []), ...habiles.filter(f => !as.has(f))])].sort(); });   // los días marcados como ausente no se pisan
+  if (await servGuardar('mesa', periodo, d)) { toast(`${habiles.length} días hábiles marcados. Tocá dos veces un día para marcarlo como ausente.`, 'ok'); render(); }
 };
 
 
@@ -7325,13 +7327,19 @@ window.verDiaCargas = function(f) {
 // ── Acciones ──
 window.togglePres = async function(tipo, pid, f) {
   const periodo = f.slice(0, 7), d = servData(tipo, periodo), fs = new Set(d.pres[pid] || []);
-  fs.has(f) ? fs.delete(f) : fs.add(f); d.pres[pid] = [...fs].sort();
+  if (tipo === 'mesa') {
+    // Mesa de entrada: vacío → P (presente) → A (ausente) → vacío
+    d.aus = d.aus || {}; const as = new Set(d.aus[pid] || []);
+    if (fs.has(f)) { fs.delete(f); as.add(f); } else if (as.has(f)) as.delete(f); else fs.add(f);
+    d.aus[pid] = [...as].sort();
+  } else fs.has(f) ? fs.delete(f) : fs.add(f);
+  d.pres[pid] = [...fs].sort();
   if (await servGuardar(tipo, periodo, d)) render();
 };
 window.quitarPersServ = async function(tipo, pid) {
   const periodo = S_SERV.mes, d = servData(tipo, periodo);
   if ((d.pres[pid] || []).length && !confirm('Esta persona tiene presentes cargados este mes. ¿Quitarla igual?')) return;
-  d.personas = d.personas.filter(x => x !== pid); delete d.pres[pid];
+  d.personas = d.personas.filter(x => x !== pid); delete d.pres[pid]; if (d.aus) delete d.aus[pid];
   if (await servGuardar(tipo, periodo, d)) render();
 };
 window.agregarPersServ = function(tipo) {
@@ -7458,8 +7466,9 @@ window.liquidarMesa = async function() {
   if (!t.sueldo) { toast('Falta el sueldo mensual de mesa de entrada en el tarifario', 'err'); return; }
   if (liqsServ('arena-mesa', periodo).length) { toast('El mes ya está liquidado', 'err'); return; }
   const rows = d.personas.map(pid => ({ persona_id: pid, persona_nombre: nomPers(persDe(pid)), area: 'Movistar Arena', lugar_fijo: 'arena-mesa', lugar_nombre: 'Mesa de entrada', mes_id: periodo,
-    periodo: `Mesa de entrada · ${mesLabel(periodo)}`, posicion: 'Mesa de entrada', jornadas: (d.pres[pid] || []).length, valor_jornada: t.sueldo, total: t.sueldo, estado: 'aprobado', detalle: { mensual: true, venta: t.venta } }));
-  if (!confirm(`Liquidar mesa de entrada de ${mesLabel(periodo).toLowerCase()}: ${fmt(t.sueldo * rows.length)} (mensual completo).`)) return;
+    periodo: `Mesa de entrada · ${mesLabel(periodo)}`, posicion: 'Mesa de entrada', jornadas: (d.pres[pid] || []).length, valor_jornada: t.sueldo, total: t.sueldo, estado: 'aprobado', detalle: { mensual: true, venta: t.venta, ausencias: d.aus?.[pid] || [] } }));
+  const nAus = d.personas.reduce((a, pid) => a + (d.aus?.[pid] || []).length, 0);
+  if (!confirm(`Liquidar mesa de entrada de ${mesLabel(periodo).toLowerCase()}: ${fmt(t.sueldo * rows.length)} (mensual completo).${nAus ? `\n\nHay ${nAus} ausencia${nAus !== 1 ? 's' : ''} registrada${nAus !== 1 ? 's' : ''}: quedan anotadas, pero no descuentan del mensual.` : ''}`)) return;
   loading(true);
   const { error } = await sb.from('liquidaciones').insert(rows);
   loading(false);
@@ -7593,15 +7602,16 @@ window.excelMesa = async function() {
   if (typeof ExcelJS === 'undefined') { toast('No se pudo cargar el generador de Excel. Reintentá.', 'err'); return; }
   const periodo = S_SERV.mes, d = servData('mesa', periodo), t = valoresMesa(periodo);
   const liqs = liqsServ('arena-mesa', periodo);
-  const pers = d.personas.map(pid => ({ p: persDe(pid), dias: (d.pres[pid] || []).length, sueldo: liqs.find(l => l.persona_id === pid)?.total ?? (t.sueldo || 0) }));
+  const pers = d.personas.map(pid => ({ p: persDe(pid), dias: (d.pres[pid] || []).length, aus: d.aus?.[pid] || [], sueldo: liqs.find(l => l.persona_id === pid)?.total ?? (t.sueldo || 0) }));
+  const hayAus = pers.some(x => x.aus.length);
   if (!pers.length) { toast('No hay personas cargadas en el mes', 'err'); return; }
   const mes = mesNombre(periodo), wb = new ExcelJS.Workbook();
   const L = xlHoja(wb, 'Liquidación', { B: 12.33, C: 16 });
   xlFila(L, XL_COLS_LIQ, { bold: true });
   pers.forEach(x => xlFila(L, [x.p?.cuil || '', nomXL(x.p), x.p?.cbu || '', 'Movistar Arena', mes, x.dias, 'Mesa de Entrada', x.sueldo], { formatos: { 8: '"$"#,##0.00' } }));
-  const F = xlHoja(wb, 'Facturación', { A: 40.78, B: 18.78, C: 20.78, D: 18.78 });
-  xlFila(F, [`VALOR VENTA MENSUAL TARIFARIO ${mes.toUpperCase()}`, 'VALOR c/ IVA', 'Días trabajados'], { bold: true });
-  pers.forEach(x => { const r = xlFila(F, [t.venta || 0, null, x.dias], { formatos: { 1: '"$"#,##0.00', 2: '"$"#,##0.00' } });
+  const F = xlHoja(wb, 'Facturación', { A: 40.78, B: 18.78, C: 20.78, D: 18.78, E: 34 });
+  xlFila(F, [`VALOR VENTA MENSUAL TARIFARIO ${mes.toUpperCase()}`, 'VALOR c/ IVA', 'Días trabajados', ...(hayAus ? ['Ausencias', 'Días ausente'] : [])], { bold: true });
+  pers.forEach(x => { const r = xlFila(F, [t.venta || 0, null, x.dias, ...(hayAus ? [x.aus.length, x.aus.map(f => fd(f).slice(0, 5)).join(', ')] : [])], { formatos: { 1: '"$"#,##0.00', 2: '"$"#,##0.00' } });
     r.getCell(2).value = { formula: `A${r.number}*1.21`, result: Math.round((t.venta || 0) * 121) / 100 }; });
   await xlDescargar(wb, `FACTURACIÓN y LIQUIDACIÓN MESA DE ENTRADA ARENA ${mes.toUpperCase()} ${periodo.slice(0, 4)}.xlsx`);
 };
