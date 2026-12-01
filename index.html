@@ -7971,7 +7971,7 @@ function datosProyMail(d, periodo) {
 }
 // Renglones de la proyección en el mail: los números estimados y el link al detalle
 function lineasProyMail(proy) {
-  const pct = proy.ing ? ` (${Math.round(proy.neto / proy.ing * 100)}%)` : '';
+  const pct = proy.ing ? ` (${Math.round(proy.neto / proy.ing * 100)}% de las ventas estimadas)` : '';
   return [`Shows: ${proy.shows}`,
     `Ventas estimadas (sin IVA): ${fmt(proy.ing)}`,
     `Egresos estimados (personal, cargas sociales e impuestos): ${fmt(proy.egr)}`,
@@ -7987,9 +7987,9 @@ function informeMailTexto(inf, url, proy) {
     `Les comparto el informe de resultados del Movistar Arena de ${inf.periodoLabel.toLowerCase()}.`, '',
     `Shows: ${T.shows}`,
     `Ventas (sin IVA): ${fmt(T.ventas)}`,
-    `Utilidad bruta (después de personal y cargas sociales): ${fmt(T.utBruta)} (${p(T.utBruta)}%)`,
-    `Contribución marginal (después de impuestos sobre ventas): ${fmt(T.contrMarginal)} (${p(T.contrMarginal)}%)`,
-    `Resultado neto (después de Ganancias): ${fmt(T.neto)} (${p(T.neto)}%)`, '',
+    `Utilidad bruta (después de personal y cargas sociales): ${fmt(T.utBruta)} (${p(T.utBruta)}% de las ventas)`,
+    `Contribución marginal (después de impuestos sobre ventas): ${fmt(T.contrMarginal)} (${p(T.contrMarginal)}% de las ventas)`,
+    `Resultado neto (después de Ganancias): ${fmt(T.neto)} (${p(T.neto)}% de las ventas)`, '',
     'El estado de resultados completo, el detalle por show y los gráficos están acá:', url,
     ...(proy ? ['', `Asimismo, les comparto la proyección del mes de ${proy.mes}:`, '', ...lineasProyMail(proy)] : []),
     '', 'Saludos,',
