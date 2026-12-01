@@ -1933,8 +1933,9 @@ async function pgExternos(el, ac) {
   const totalLiquidado = liqExt.reduce((s,l) => s+(l.total||0), 0);
   const fechasPend = evs.reduce((s,e) => s + (e.fechas||[]).filter(f=>(f.presentismo||[]).length && !liqsF(e.id,f.id).length).length, 0);
 
-  if (isRRHH) ac.innerHTML = `<button class="btn" onclick="importarPlanillaExt()" title="Subir una planilla de presentes a un evento de Externos"><i class="ti ti-file-upload"></i> Importar planilla</button>
-    <button class="btn btn-primary" onclick="modalNuevoEv()"><i class="ti ti-plus"></i> Nuevo evento</button>`;
+  ac.innerHTML = `<button class="btn" onclick="resumenMesExt()" title="Jornadas y montos de cada persona, sumando todos los eventos del mes"><i class="ti ti-table"></i> Resumen del mes</button>`
+    + (isRRHH ? `<button class="btn" onclick="importarPlanillaExt()" title="Subir una planilla de presentes a un evento de Externos"><i class="ti ti-file-upload"></i> Importar planilla</button>
+    <button class="btn btn-primary" onclick="modalNuevoEv()"><i class="ti ti-plus"></i> Nuevo evento</button>` : '');
 
   const mostrarFinalizados = localStorage.getItem('ext_mostrar_finalizados') !== 'no';
   const finalizadosCount = evs.filter(e => eventoPagado(e)).length;
@@ -1968,6 +1969,86 @@ window.toggleFinalizadosExt = function() {
   const actual = localStorage.getItem('ext_mostrar_finalizados') !== 'no';
   localStorage.setItem('ext_mostrar_finalizados', actual ? 'no' : 'si');
   go('externos');
+};
+
+// ── RESUMEN CONSOLIDADO DEL MES (Externos) ──
+// Junta todos los eventos del mes por persona: jornadas y monto. El mes lo define la fecha de cada jornada.
+// Lo ya liquidado sale de las liquidaciones; los presentes sin liquidar se suman aparte, con el valor que tienen hoy.
+const fechaLiqExt = l => { const f = (getEvento(l.evento_id)?.fechas || []).find(x => x.id === l.fecha_id);
+  if (f?.fecha) return String(f.fecha).slice(0, 10); const m = String(l.periodo || '').match(/(\d{2})\/(\d{2})\/(\d{4})/); return m ? `${m[3]}-${m[2]}-${m[1]}` : ''; };
+function mesesExt() {
+  const set = new Set();
+  APP.liquidaciones.filter(l => l.area === 'Externos').forEach(l => { const f = fechaLiqExt(l); if (f) set.add(f.slice(0, 7)); });
+  APP.eventos.filter(e => e.area === 'Externos').forEach(ev => (ev.fechas || []).forEach(f => { if (f.fecha && (f.presentismo || []).length) set.add(String(f.fecha).slice(0, 7)); }));
+  return [...set].sort().reverse();
+}
+function datosResumenMesExt(ym) {
+  const mapa = {};
+  const fila = pid => (mapa[pid] = mapa[pid] || { pid, nombre: '', jornadas: 0, liq: 0, pend: 0, total: 0, sinValor: false, lineas: [] });
+  APP.liquidaciones.filter(l => l.area === 'Externos').forEach(l => { const f = fechaLiqExt(l); if (f.slice(0, 7) !== ym) return;
+    const r = fila(l.persona_id), j = +l.jornadas || 0, t = +l.total || 0; if (!r.nombre) r.nombre = l.persona_nombre || '';
+    r.jornadas += j; r.liq += t; r.total += t;
+    r.lineas.push({ evId: l.evento_id, ev: getEvento(l.evento_id)?.nombre || 'Evento borrado', fecha: f, posicion: l.posicion || '', jornadas: j, monto: t, estado: l.estado === 'pagado' ? 'pagado' : 'liquidado' }); });
+  APP.eventos.filter(e => e.area === 'Externos').forEach(ev => (ev.fechas || []).forEach(f => { if (String(f.fecha || '').slice(0, 7) !== ym) return;
+    const ya = new Set(liqsF(ev.id, f.id).map(l => l.persona_id));
+    (f.presentismo || []).filter(p => !ya.has(p.persona_id)).forEach(p => { const r = fila(p.persona_id), m = montoExt(p), j = f.nombre === 'Turnos' ? (turnosExtPersona(ev.id, p.persona_id).n || 1) : 1;
+      if (m == null) r.sinValor = true; r.jornadas += j; r.pend += m || 0; r.total += m || 0;
+      r.lineas.push({ evId: ev.id, ev: ev.nombre, fecha: String(f.fecha).slice(0, 10), posicion: p.posicion || '', jornadas: j, monto: m || 0, estado: m == null ? 'sin valor' : 'sin liquidar' }); }); }));
+  const filas = Object.values(mapa).map(r => { const p = APP.personal.find(x => x.id === r.pid);
+    return { ...r, per: p, nombre: p ? `${p.apellido}, ${p.nombre}` : (r.nombre || 'Persona no encontrada'), eventos: [...new Set(r.lineas.map(x => x.ev))],
+      lineas: r.lineas.sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)) || a.ev.localeCompare(b.ev)) }; })
+    .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+  const sum = k => filas.reduce((a, f) => a + f[k], 0);
+  return { ym, filas, eventos: [...new Set(filas.flatMap(f => f.eventos))], jornadas: sum('jornadas'), liq: sum('liq'), pend: sum('pend'), total: sum('total'), sinValor: filas.filter(f => f.sinValor).length };
+}
+window.resumenMesExt = function(ym) {
+  const meses = mesesExt();
+  if (!meses.length) { toast('Todavía no hay jornadas de Externos cargadas', 'err'); return; }
+  if (!ym || !meses.includes(ym)) ym = meses.includes(mesActual()) ? mesActual() : meses[0];
+  const R = datosResumenMesExt(ym);
+  const estCls = { pagado: 'bs', liquidado: 'bi', 'sin liquidar': 'bw', 'sin valor': 'bw' };
+  showModal(`<div class="modal modal-lg" style="width:980px;max-width:96vw">
+    <div class="modal-t" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span><i class="ti ti-table"></i> Resumen del mes · Externos</span>
+      <select onchange="resumenMesExt(this.value)" style="width:auto;font-size:13px">${meses.map(m => `<option value="${m}" ${m === ym ? 'selected' : ''}>${mesLabel(m)}</option>`).join('')}</select></div>
+    <div class="modal-s">${R.filas.length} persona${R.filas.length !== 1 ? 's' : ''} · ${R.eventos.length} evento${R.eventos.length !== 1 ? 's' : ''} · ${R.jornadas} jornada${R.jornadas !== 1 ? 's' : ''} · ${fmt(R.total)} en total</div>
+    ${R.pend || R.sinValor ? `<div class="alert alert-warn" style="padding:8px 12px"><i class="ti ti-clock"></i> <span>Hay <strong>${fmt(R.pend)}</strong> de presentes todavía sin liquidar: se suman con el valor que tienen hoy y pueden cambiar.${R.sinValor ? ` ${R.sinValor} persona${R.sinValor !== 1 ? 's tienen' : ' tiene'} jornadas sin valor asignado (cuentan como $ 0).` : ''}</span></div>` : ''}
+    <input placeholder="Buscar por apellido, nombre o CUIL…" style="width:100%;margin:8px 0" oninput="const t=this.value.toLowerCase().trim();document.querySelectorAll('#rx-tab tbody tr.rx-p').forEach(r=>{const v=!t||r.dataset.n.includes(t);r.style.display=v?'':'none';if(!v)r.nextElementSibling.style.display='none'})">
+    <div style="max-height:46vh;overflow:auto">
+      <table class="rs-tab" id="rx-tab">
+        <thead><tr><th class="l">Persona</th><th>CUIL</th><th>Eventos</th><th>Jornadas</th><th class="r">Liquidado</th><th class="r">Sin liquidar</th><th class="hi r">Total del mes</th></tr></thead>
+        <tbody>${R.filas.map(f => `<tr class="rx-p" data-n="${esc2((f.nombre + ' ' + (f.per?.cuil || '')).toLowerCase())}" style="cursor:pointer" title="Ver el detalle por evento" onclick="const d=this.nextElementSibling;d.style.display=d.style.display==='none'?'':'none'">
+          <td class="l"><strong>${esc2(f.nombre)}</strong></td><td style="font-family:monospace;font-size:11.5px">${esc2(f.per?.cuil || '—')}</td>
+          <td title="${esc2(f.eventos.join(' · '))}">${f.eventos.length}</td><td>${f.jornadas}</td>
+          <td class="r">${f.liq ? fmt(f.liq) : '<span class="z">·</span>'}</td><td class="r sl">${f.pend || f.sinValor ? fmt(f.pend) : '<span class="z">·</span>'}</td>
+          <td class="hi r">${fmt(f.total)}</td></tr>
+          <tr style="display:none"><td colspan="7" style="padding:4px 10px 10px 22px;background:rgba(0,0,0,.02);white-space:normal">
+            ${f.lineas.map(x => `<div style="display:grid;grid-template-columns:54px 1fr 1fr 70px 110px 96px;gap:8px;align-items:center;font-size:12px;padding:4px 0;border-bottom:1px dashed var(--border);text-align:left">
+              <span style="color:var(--text2)">${fd(x.fecha).slice(0, 5)}</span><span><strong>${esc2(x.ev)}</strong></span><span style="color:var(--text2)">${esc2(x.posicion)}</span>
+              <span style="text-align:center">${x.jornadas} jorn.</span><span style="text-align:right">${fmt(x.monto)}</span><span style="text-align:right"><span class="badge ${estCls[x.estado]}" style="font-size:10px">${x.estado}</span></span></div>`).join('')}</td></tr>`).join('')}</tbody>
+        <tfoot><tr><td class="l" colspan="2">Total · ${R.filas.length} persona${R.filas.length !== 1 ? 's' : ''}</td><td>${R.eventos.length}</td><td>${R.jornadas}</td>
+          <td class="r">${fmt(R.liq)}</td><td class="r">${fmt(R.pend)}</td><td class="hi r">${fmt(R.total)}</td></tr></tfoot>
+      </table>
+    </div>
+    <div style="font-size:11.5px;color:var(--text2);margin-top:8px">Tocá una persona para ver en qué eventos y fechas trabajó. El mes lo define la fecha de cada jornada.</div>
+    <div class="modal-f">
+      <button class="btn" onclick="closeModal()">Cerrar</button>
+      <button class="btn btn-primary" onclick="excelResumenMesExt('${ym}')"><i class="ti ti-file-spreadsheet"></i> Exportar Excel</button>
+    </div>
+  </div>`);
+};
+window.excelResumenMesExt = async function(ym) {
+  if (typeof ExcelJS === 'undefined') { toast('No se pudo cargar el generador de Excel. Reintentá.', 'err'); return; }
+  const R = datosResumenMesExt(ym); if (!R.filas.length) return;
+  const mes = mesNombre(ym), wb = new ExcelJS.Workbook(), $f = '"$"#,##0';
+  const A = xlHoja(wb, `Resumen ${mes}`, { A: 15, B: 30, C: 26, D: 10, E: 10, F: 16, G: 16, H: 18 });
+  xlFila(A, ['CUIL', 'Apellido y nombre', 'CBU', 'Eventos', 'Jornadas', 'Liquidado ($)', 'Sin liquidar ($)', 'Total del mes ($)'], { bold: true });
+  R.filas.forEach(f => xlFila(A, [f.per?.cuil || '', f.per ? nomXL(f.per) : normExport(f.nombre), f.per?.cbu || '', f.eventos.length, f.jornadas, f.liq, f.pend, f.total], { formatos: { 6: $f, 7: $f, 8: $f } }));
+  xlFila(A, ['', 'TOTAL', '', R.eventos.length, R.jornadas, R.liq, R.pend, R.total], { bold: true, formatos: { 6: $f, 7: $f, 8: $f } });
+  const D = xlHoja(wb, 'Detalle por evento', { A: 15, B: 30, C: 34, D: 12, E: 26, F: 10, G: 16, H: 14 });
+  xlFila(D, ['CUIL', 'Apellido y nombre', 'Evento', 'Fecha', 'Posición', 'Jornadas', 'Monto ($)', 'Estado'], { bold: true });
+  R.filas.forEach(f => f.lineas.forEach(x => xlFila(D, [f.per?.cuil || '', f.per ? nomXL(f.per) : normExport(f.nombre), x.ev, fd(x.fecha), x.posicion, x.jornadas, x.monto, x.estado], { formatos: { 7: $f } })));
+  await xlDescargar(wb, `RESUMEN MENSUAL EXTERNOS ${mes.toUpperCase()} ${ym.slice(0, 4)}.xlsx`);
+  toast('Excel exportado', 'ok');
 };
 
 // Un evento se considera finalizado cuando tiene liquidaciones y todas están pagadas.
@@ -2673,7 +2754,9 @@ async function pgArena(el, ac) {
             return `<details class="card mes-pleg" style="padding:0;margin-bottom:14px;overflow:hidden" ${window._qMesAbiertos[k] ? 'open' : ''} ontoggle="window._qMesAbiertos['${k}'] = this.open">
               <summary><span><i class="ti ti-chevron-right fm-ch" style="margin-right:6px;transition:transform .15s"></i>${k === '—' ? 'Sin mes' : mesLabel(k)} <span style="color:var(--text2);font-size:12px;font-weight:500">· ${arr.length} quincena${arr.length !== 1 ? 's' : ''} · ${shows} show${shows !== 1 ? 's' : ''}</span></span>
               <span>${fmt(liq)} <span style="color:var(--text2);font-size:12px;font-weight:500">liquidado</span></span></summary>
-              <div class="mp-in">${arr.map(q => renderQCard(q, isRRHH)).join('')}</div></details>`; }).join('');
+              <div class="mp-in">${k === '—' ? '' : `<div style="display:flex;justify-content:flex-end;margin-bottom:10px">
+                <button class="btn btn-sm" onclick="resumenMesArena('${k}')" title="Días trabajados y montos de cada persona, sumando las quincenas del mes"><i class="ti ti-table"></i> Resumen del mes</button></div>`}
+                ${arr.map(q => renderQCard(q, isRRHH)).join('')}</div></details>`; }).join('');
         })()
     }`;
 }
@@ -2682,6 +2765,87 @@ window.toggleCerradasArena = function() {
   const actual = localStorage.getItem('arena_mostrar_cerradas') !== 'no';
   localStorage.setItem('arena_mostrar_cerradas', actual ? 'no' : 'si');
   go('arena');
+};
+
+// ── RESUMEN CONSOLIDADO DEL MES (Movistar Arena) ──
+// Junta las quincenas del mes (y sus anexos) por persona: días trabajados y monto de cada una, más el total del mes.
+// Quincena cerrada: sale de sus liquidaciones. Quincena abierta: presentes × tarifa de hoy (provisorio hasta el cierre).
+function datosResumenMesArena(ym) {
+  const qs = APP.quincenas.filter(q => String(q.fecha_inicio || '').slice(0, 7) === ym).sort((a, b) => String(a.fecha_inicio).localeCompare(String(b.fecha_inicio)));
+  const cols = [], mapa = {};
+  qs.forEach(q => {
+    const shows = APP.eventos.filter(e => e.area === 'Movistar Arena' && e.quincena_id === q.id);
+    const liqs = APP.liquidaciones.filter(l => l.quincena_id === q.id);
+    if (!shows.length && !liqs.length) return;
+    const anexo = !shows.length, provisorio = !liqs.length;
+    const corto = anexo ? 'Anexo · ' + (conceptosAnexo(liqs).map(c => c.concepto).join(', ') || 'liquidación aparte') : String(q.nombre || '').replace(/\s+de\s+[a-záéíóú]+\s*$/i, '');
+    const col = { id: q.id, nombre: q.nombre, corto, anexo, provisorio, dias: 0, total: 0, personas: 0 };
+    const sumar = (pid, dias, monto, nombre) => {
+      const f = (mapa[pid] = mapa[pid] || { pid, nombre: '', q: {}, dias: 0, total: 0 });
+      if (nombre && !f.nombre) f.nombre = nombre;
+      if (!f.q[q.id]) { f.q[q.id] = { dias: 0, total: 0 }; col.personas++; }
+      f.q[q.id].dias += dias; f.q[q.id].total += monto; f.dias += dias; f.total += monto; col.dias += dias; col.total += monto;
+    };
+    if (provisorio) shows.forEach(ev => (ev.fechas || []).forEach(f => (f.presentismo || []).forEach(p => sumar(p.persona_id, 1, getTarifa(p.posicion, 'Movistar Arena')?.monto || 0))));
+    else liqs.forEach(l => sumar(l.persona_id, anexo ? 0 : (+l.jornadas || 0), +l.total || 0, l.persona_nombre));   // un anexo suma plata, no días
+    cols.push(col);
+  });
+  const filas = Object.values(mapa).map(f => { const p = APP.personal.find(x => x.id === f.pid);
+    return { ...f, per: p, nombre: p ? `${p.apellido}, ${p.nombre}` : (f.nombre || 'Persona no encontrada') }; })
+    .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+  return { ym, cols, filas, dias: filas.reduce((a, f) => a + f.dias, 0), total: filas.reduce((a, f) => a + f.total, 0) };
+}
+window.resumenMesArena = function(ym) {
+  const R = datosResumenMesArena(ym);
+  if (!R.filas.length) { toast(`${mesLabel(ym)} todavía no tiene presentes ni liquidaciones`, 'err'); return; }
+  const prov = R.cols.filter(c => c.provisorio);
+  const cel = (f, c) => { const x = f.q[c.id]; return (c.anexo ? '' : `<td>${x ? x.dias : '<span class="z">·</span>'}</td>`) + `<td class="r">${x ? fmt(x.total) : '<span class="z">·</span>'}</td>`; };
+  showModal(`<div class="modal modal-lg" style="width:1000px;max-width:96vw">
+    <div class="modal-t"><i class="ti ti-table"></i> Resumen de ${mesLabel(ym).toLowerCase()} · Movistar Arena</div>
+    <div class="modal-s">${R.filas.length} personas · ${R.dias} días trabajados · ${fmt(R.total)} en total</div>
+    ${prov.length ? `<div class="alert alert-warn" style="padding:8px 12px"><i class="ti ti-clock"></i> <span><strong>${prov.map(c => esc2(c.corto)).join(' y ')}</strong> todavía no está${prov.length > 1 ? 'n' : ''} cerrada${prov.length > 1 ? 's' : ''}: sus días y montos salen de los presentes cargados hasta hoy y pueden cambiar hasta el cierre.</span></div>` : ''}
+    <input id="rm-buscar" placeholder="Buscar por apellido, nombre o CUIL…" style="width:100%;margin:8px 0" oninput="const t=this.value.toLowerCase().trim();document.querySelectorAll('#rm-tab tbody tr').forEach(r=>{r.style.display=!t||r.dataset.n.includes(t)?'':'none'})">
+    <div style="max-height:52vh;overflow:auto">
+      <table class="rs-tab" id="rm-tab">
+        <thead>
+          <tr><th class="l" rowspan="2">Persona</th><th rowspan="2">CUIL</th>
+            ${R.cols.map(c => `<th colspan="${c.anexo ? 1 : 2}" title="${esc2(c.anexo ? c.corto : c.nombre)}"${c.provisorio ? ' style="color:#b45309"' : ''}>${c.anexo ? 'Anexo' : esc2(c.corto)}${c.provisorio ? ' · sin cerrar' : ''}</th>`).join('')}
+            <th class="hi" colspan="2">Total del mes</th></tr>
+          <tr>${R.cols.map(c => (c.anexo ? '' : '<th>Días</th>') + '<th class="r">Monto</th>').join('')}<th class="hi">Días</th><th class="hi r">Monto</th></tr>
+        </thead>
+        <tbody>${R.filas.map(f => `<tr data-n="${esc2((f.nombre + ' ' + (f.per?.cuil || '')).toLowerCase())}">
+          <td class="l"><strong>${esc2(f.nombre)}</strong></td><td style="font-family:monospace;font-size:11.5px">${esc2(f.per?.cuil || '—')}</td>
+          ${R.cols.map(c => cel(f, c)).join('')}
+          <td class="hi">${f.dias}</td><td class="hi r">${fmt(f.total)}</td></tr>`).join('')}</tbody>
+        <tfoot><tr><td class="l" colspan="2">Total · ${R.filas.length} personas</td>
+          ${R.cols.map(c => (c.anexo ? '' : `<td>${c.dias}</td>`) + `<td class="r">${fmt(c.total)}</td>`).join('')}
+          <td class="hi">${R.dias}</td><td class="hi r">${fmt(R.total)}</td></tr></tfoot>
+      </table>
+    </div>
+    ${R.cols.some(c => c.anexo) ? `<div style="font-size:11.5px;color:var(--text2);margin-top:8px">${R.cols.filter(c => c.anexo).map(c => esc2(c.corto)).join(' · ')}: suma al monto del mes, no a los días trabajados.</div>` : ''}
+    <div class="modal-f">
+      <button class="btn" onclick="closeModal()">Cerrar</button>
+      <button class="btn btn-primary" onclick="excelResumenMesArena('${ym}')"><i class="ti ti-file-spreadsheet"></i> Exportar Excel</button>
+    </div>
+  </div>`);
+};
+window.excelResumenMesArena = async function(ym) {
+  if (typeof ExcelJS === 'undefined') { toast('No se pudo cargar el generador de Excel. Reintentá.', 'err'); return; }
+  const R = datosResumenMesArena(ym); if (!R.filas.length) return;
+  const mes = mesNombre(ym), wb = new ExcelJS.Workbook();
+  const ws = xlHoja(wb, `Resumen ${mes}`, { A: 15, B: 30, C: 26 });
+  const cab = ['CUIL', 'Apellido y nombre', 'CBU'], fmtCols = {};
+  R.cols.forEach(c => { const et = c.corto + (c.provisorio ? ' (sin cerrar)' : ''); if (!c.anexo) cab.push(`${et} · días`); cab.push(`${et} · $`); fmtCols[cab.length] = '"$"#,##0'; });
+  cab.push('Días trabajados (mes)', 'Total del mes ($)'); fmtCols[cab.length] = '"$"#,##0';
+  for (let i = 4; i <= cab.length; i++) ws.getColumn(i).width = 22;
+  xlFila(ws, cab, { bold: true });
+  R.filas.forEach(f => { const v = [f.per?.cuil || '', f.per ? nomXL(f.per) : normExport(f.nombre), f.per?.cbu || ''];
+    R.cols.forEach(c => { const x = f.q[c.id]; if (!c.anexo) v.push(x ? x.dias : 0); v.push(x ? x.total : 0); });
+    v.push(f.dias, f.total); xlFila(ws, v, { formatos: fmtCols }); });
+  const t = ['', 'TOTAL', '']; R.cols.forEach(c => { if (!c.anexo) t.push(c.dias); t.push(c.total); }); t.push(R.dias, R.total);
+  xlFila(ws, t, { bold: true, formatos: fmtCols });
+  await xlDescargar(wb, `RESUMEN MENSUAL ORIENTADORES ARENA ${mes.toUpperCase()} ${ym.slice(0, 4)}.xlsx`);
+  toast('Excel exportado', 'ok');
 };
 
 // ── DIAGNÓSTICO: liquidaciones de Arena con monto cruzado de otra área (bug histórico) ──
@@ -7787,18 +7951,48 @@ function buildInforme(tipo, periodo) {
 }
 
 const informeUrl = token => `${location.origin}/informe.html?t=${token}`;
-function informeMailTexto(inf, url) {
+// Código del link corto del portal (/socios/CODIGO): nov26, proy-dic26, anual26
+const codigoPortal = x => { const [y, m] = String(x.periodo || '').split('-'), yy = String(y).slice(-2), mes = m ? ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'][+m - 1] : ''; return x.tipo === 'anio' ? `anual${yy}` : x.tipo === 'proy' ? `proy-${mes}${yy}` : `${mes}${yy}`; };
+const mesSiguiente = ym => { const [y, m] = String(ym).split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`; };
+// Para el mail de un informe: su link corto del portal y, si es un mes, la proyección del mes siguiente (si está publicada)
+async function contextoMailInforme(tipo, periodo) {
+  const sig = tipo === 'mes' ? mesSiguiente(periodo) : null;
+  const [{ data: portal }, { data: pr }] = await Promise.all([sb.from('portal_socios').select('clave'),
+    sig ? sb.from('informes').select('data').eq('tipo', 'proy').eq('periodo', sig).limit(1) : Promise.resolve({ data: [] })]);
+  const base = (portal || []).length ? `${location.origin}/socios` : null;
+  const dp = (pr || [])[0]?.data;
+  return { url: base ? `${base}/${codigoPortal({ tipo, periodo })}` : null, sig,
+    proy: base && dp ? { url: `${base}/${codigoPortal({ tipo: 'proy', periodo: sig })}`, ...datosProyMail(dp, sig) } : null };
+}
+// Números de una proyección publicada, para el mail
+function datosProyMail(d, periodo) {
+  const T = d?.T || {};
+  return { mes: mesLabel(periodo).split(' ')[0].toLowerCase(), shows: (d?.shows || []).length, ing: T.ingresos || 0, egr: T.egresos || 0, neto: T.neto || 0 };
+}
+// Renglones de la proyección en el mail: los números estimados y el link al detalle
+function lineasProyMail(proy) {
+  const pct = proy.ing ? ` (${Math.round(proy.neto / proy.ing * 100)}%)` : '';
+  return [`Shows: ${proy.shows}`,
+    `Ventas estimadas (sin IVA): ${fmt(proy.ing)}`,
+    `Egresos estimados (personal, cargas sociales e impuestos): ${fmt(proy.egr)}`,
+    `Resultado neto estimado (después de Ganancias): ${fmt(proy.neto)}${pct}`, '',
+    'El detalle show por show está acá:', proy.url];
+}
+// Mensaje para los socios. proy (opcional): { url, mes } de la proyección del mes siguiente, que se suma al final.
+function informeMailTexto(inf, url, proy) {
   const T = inf.totales;
   const p = n => T.ventas ? Math.round(n / T.ventas * 100) : 0;
   const cuerpo = [
-    'Hola,', '',
+    'Hola a todos,', '',
     `Les comparto el informe de resultados del Movistar Arena de ${inf.periodoLabel.toLowerCase()}.`, '',
     `Shows: ${T.shows}`,
     `Ventas (sin IVA): ${fmt(T.ventas)}`,
     `Utilidad bruta (después de personal y cargas sociales): ${fmt(T.utBruta)} (${p(T.utBruta)}%)`,
     `Contribución marginal (después de impuestos sobre ventas): ${fmt(T.contrMarginal)} (${p(T.contrMarginal)}%)`,
     `Resultado neto (después de Ganancias): ${fmt(T.neto)} (${p(T.neto)}%)`, '',
-    `El estado de resultados completo, el detalle por show y los gráficos están acá: ${url}`, '', 'Saludos,',
+    'El estado de resultados completo, el detalle por show y los gráficos están acá:', url,
+    ...(proy ? ['', `Asimismo, les comparto la proyección del mes de ${proy.mes}:`, '', ...lineasProyMail(proy)] : []),
+    '', 'Saludos,',
   ].join('\n');
   return { asunto: `Informe Movistar Arena - ${inf.periodoLabel}`, cuerpo };
 }
@@ -7866,7 +8060,7 @@ async function pgInformes(el, ac) {
     <div class="card" style="margin-bottom:14px">
       <div style="font-size:13px;font-weight:600;margin-bottom:4px"><i class="ti ti-door-enter"></i> Portal de socios</div>
       ${urlPortal ? (() => {
-        const codigo = x => { const [y, m] = String(x.periodo || '').split('-'), yy = String(y).slice(-2), mes = m ? ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'][+m - 1] : ''; return x.tipo === 'anio' ? `anual${yy}` : x.tipo === 'proy' ? `proy-${mes}${yy}` : `${mes}${yy}`; };
+        const codigo = codigoPortal;
         const fila = x => { const u = `${urlPortal}/${codigo(x)}`, nom = x.tipo === 'mes' ? mesLabel(x.periodo) : x.tipo === 'proy' ? 'Proyección ' + mesLabel(x.periodo).toLowerCase() : 'Año ' + x.periodo;
           return `<div class="inf-link"><span class="chip ${x.tipo === 'proy' ? 'chip-fijos' : 'chip-arena'}">${x.tipo === 'proy' ? 'Proyección' : x.tipo === 'anio' ? 'Anual' : 'Mes'}</span><b>${nom}</b><input value="${u}" readonly onclick="this.select()">
             <button class="btn btn-sm" onclick="mailResumenInforme('${x.id}','${u}')" title="Armar el resumen para pegar en el mail"><i class="ti ti-mail"></i> Para el mail</button>
@@ -8011,9 +8205,11 @@ window.abrirLinkInforme = async function(id) {
   modalLinkInforme(data.token, data.data);
 };
 
-function modalLinkInforme(token, inf) {
+async function modalLinkInforme(token, inf) {
   const url = informeUrl(token);
-  const { asunto, cuerpo } = informeMailTexto(inf, url);
+  let ctx = { url: null, proy: null, sig: null };
+  try { ctx = await contextoMailInforme(inf.tipo, inf.periodo); } catch (e) { console.error(e); }
+  const { asunto, cuerpo } = informeMailTexto(inf, ctx.url || url, ctx.proy);   // en el mail va el link corto del portal, si está activo
   window._mailInforme = { asunto, cuerpo, url };
   showModal(`<div class="modal" style="max-width:560px">
     <div class="modal-t"><i class="ti ti-link"></i> ${inf.titulo}</div>
@@ -8023,7 +8219,8 @@ function modalLinkInforme(token, inf) {
       <button class="btn btn-sm" onclick="copiarTexto(window._mailInforme.url,'Link copiado')"><i class="ti ti-copy"></i> Copiar</button>
     </div>
     <div style="font-size:12px;color:var(--text2);margin-bottom:6px">Mail para los socios</div>
-    <textarea id="inf-mail" rows="13" style="width:100%;font-size:12px;font-family:inherit">${cuerpo}</textarea>
+    <textarea id="inf-mail" rows="${ctx.proy ? 22 : 15}" style="width:100%;font-size:12px;font-family:inherit">${cuerpo}</textarea>
+    ${ctx.sig && !ctx.proy ? `<div style="font-size:11.5px;color:var(--text2);margin-top:6px"><i class="ti ti-info-circle"></i> La proyección de ${mesLabel(ctx.sig).toLowerCase()} todavía no está publicada. Cuando la publiques, el mensaje suma su link solo.</div>` : ''}
     <div class="modal-f">
       <button class="btn" onclick="closeModal()">Cerrar</button>
       <button class="btn" onclick="copiarTexto(document.getElementById('inf-mail').value,'Mail copiado')"><i class="ti ti-copy"></i> Copiar mail</button>
@@ -8184,25 +8381,46 @@ window.mailResumenInforme = async function(id, url) {
   try { img = await pngDeTarjeta(cardMailInforme(data, url)); } catch (e) { console.error(e); }
   loading(false);
   const D = datosMailInforme(data);
-  m.acompana = `${D.esProy ? `Les comparto la proyección de ${mesLabel(data.periodo).toLowerCase()} del Movistar Arena` : D.esAnio ? `Les comparto el informe anual ${data.periodo} del Movistar Arena` : `Les comparto los resultados de ${mesLabel(data.periodo).toLowerCase()} del Movistar Arena`}. El detalle de cada show está en el portal: ${url}`;
+  let ctx = { proy: null, sig: null };
+  try { ctx = await contextoMailInforme(data.tipo, data.periodo); } catch (e) { console.error(e); }
+  // Mensaje completo, listo para mandar: resultados + link del informe + (si está publicada) la proyección del mes siguiente
+  const inf = data.data || {};
+  m.mensaje = D.esProy
+    ? ['Hola a todos,', '', `Les comparto la proyección del mes de ${mesLabel(data.periodo).split(' ')[0].toLowerCase()} del Movistar Arena:`, '', ...lineasProyMail({ url, ...datosProyMail(inf, data.periodo) }), '', 'Saludos,'].join('\n')
+    : inf.totales ? informeMailTexto({ ...inf, periodoLabel: inf.periodoLabel || (D.esAnio ? `Año ${data.periodo}` : mesLabel(data.periodo)) }, url, ctx.proy).cuerpo
+    : ['Hola a todos,', '', `Les comparto el informe de resultados del Movistar Arena de ${mesLabel(data.periodo).toLowerCase()}:`, url, '', 'Saludos,'].join('\n');
   window._mailRes = { ...m, img };
   const nombreArch = `SBSocios_${data.tipo === 'proy' ? 'proyeccion_' : ''}${data.periodo}.png`;
   showModal(`<div class="modal modal-lg">
     <div class="modal-t"><i class="ti ti-mail"></i> Resumen para el mail</div>
-    <div class="modal-s">${img ? 'La tarjeta tiene el diseño del portal. Pegala en el cuerpo del mail: <b>1)</b> Copiar imagen → Ctrl+V en Gmail. <b>2)</b> Copiar el texto con el link y pegalo arriba o abajo.' : 'No se pudo generar la imagen; usá la versión simple.'} Los números son los del informe publicado.</div>
+    <div class="modal-s">Copiá el mensaje y pegalo en el mail, o abrilo directo en tu correo. Podés editarlo acá antes. Los números son los del informe publicado.</div>
     <div class="fg"><label class="fl">Asunto sugerido</label><div style="display:flex;gap:6px"><input value="${esc2(m.asunto)}" readonly style="flex:1" onclick="this.select()"><button class="btn btn-sm" onclick="copiarTexto(window._mailRes.asunto,'Asunto copiado')"><i class="ti ti-copy"></i></button></div></div>
-    <div class="fg"><label class="fl">Texto con el link</label><div style="display:flex;gap:6px"><input value="${esc2(m.acompana)}" readonly style="flex:1;font-size:12px" onclick="this.select()"><button class="btn btn-sm" onclick="copiarTexto(window._mailRes.acompana,'Texto con el link copiado')"><i class="ti ti-copy"></i></button></div></div>
-    <div style="max-height:50vh;overflow:auto;border:1px solid var(--border);border-radius:8px;background:#f4f1ea;text-align:center">
+    <div class="fg"><label class="fl">Mensaje</label>
+      <textarea id="mail-msg" rows="${D.esProy ? 12 : ctx.proy ? 22 : 15}" style="width:100%;font-size:12.5px;font-family:inherit;line-height:1.5">${esc2(m.mensaje)}</textarea>
+      ${ctx.sig && !ctx.proy ? `<div style="font-size:11.5px;color:var(--text2);margin-top:4px"><i class="ti ti-info-circle"></i> La proyección de ${mesLabel(ctx.sig).toLowerCase()} todavía no está publicada. Cuando la publiques, el mensaje suma su link solo.</div>` : ''}
+      <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:6px">
+        <button class="btn btn-sm" onclick="copiarTexto(document.getElementById('mail-msg').value,'Mensaje copiado: pegalo en el mail')"><i class="ti ti-copy"></i> Copiar mensaje</button>
+        <button class="btn btn-sm btn-primary" onclick="abrirMailResumen()"><i class="ti ti-mail"></i> Abrir en mi correo</button></div></div>
+    <details style="margin-top:4px"><summary style="cursor:pointer;font-size:12.5px;font-weight:600">Sumar la tarjeta con el diseño del portal (opcional)</summary>
+    <div style="font-size:11.5px;color:var(--text2);margin:6px 0">Copiar imagen → Ctrl+V en el cuerpo del mail, arriba o abajo del mensaje.</div>
+    <div style="max-height:40vh;overflow:auto;border:1px solid var(--border);border-radius:8px;background:#f4f1ea;text-align:center">
       ${img ? `<img src="${img.url}" style="width:100%;max-width:640px;display:block;margin:0 auto" alt="Resumen">` : `<div id="mail-prev" style="padding:12px;background:#fff;text-align:left">${m.html}</div>`}
       ${img ? `<div id="mail-prev" style="display:none">${m.html}</div>` : ''}
     </div>
+    <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:8px;flex-wrap:wrap">
+      <button class="btn btn-sm" onclick="copiarMailResumen()" title="Resumen en texto con formato, sin la tipografía del portal"><i class="ti ti-file-text"></i> Copiar versión simple</button>
+      ${img ? `<a class="btn btn-sm" href="${img.url}" download="${nombreArch}"><i class="ti ti-download"></i> Descargar imagen</a>
+      <button class="btn btn-sm" onclick="copiarImagenMail()"><i class="ti ti-photo"></i> Copiar imagen</button>` : ''}
+    </div></details>
     <div class="modal-f">
       <button class="btn" onclick="closeModal()">Cerrar</button>
-      <button class="btn" onclick="copiarMailResumen()" title="Versión en texto con formato, sin la tipografía del portal"><i class="ti ti-file-text"></i> Copiar versión simple</button>
-      ${img ? `<a class="btn" href="${img.url}" download="${nombreArch}"><i class="ti ti-download"></i> Descargar imagen</a>
-      <button class="btn btn-primary" onclick="copiarImagenMail()"><i class="ti ti-photo"></i> Copiar imagen</button>` : ''}
     </div>
   </div>`);
+};
+window.abrirMailResumen = function() {
+  const m = window._mailRes; if (!m) return;
+  const cuerpo = document.getElementById('mail-msg')?.value || m.mensaje;
+  location.href = `mailto:?subject=${encodeURIComponent(m.asunto)}&body=${encodeURIComponent(cuerpo)}`;
 };
 window.copiarImagenMail = async function() {
   const im = window._mailRes?.img; if (!im) return;
