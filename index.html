@@ -5827,7 +5827,18 @@ function valorServ(cat, periodo, campo) {
     const mes = (APP.tarArena || []).find(x => x.periodo === periodo)?.filas?.[cat];
     if (mes && +mes[campo]) return { v: +mes[campo], origen: 'mes' };
   }
-  if (campo === 'sueldo') { const t = tarifaPosServ(cat); return t ? { v: +t.monto, origen: 'tarifario' } : { v: 0, origen: null }; }
+  if (campo === 'sueldo') {
+    // Meses anteriores al actual: vale el sueldo con el que se liquidó ese mes y, si todavía no se liquidó, el que quedó
+    // cargado a mano en el tarifario mensual de ese mes. Así, actualizar el Tarifario para el mes nuevo no cambia el costo
+    // de los meses anteriores en los informes ni lo que falte liquidar de ellos. El mes en curso usa siempre el Tarifario.
+    if (periodo < mesActual()) {
+      const L = (APP.liquidaciones || []).filter(l => l.lugar_fijo === (cat === 'CARGAS' ? 'arena-cargas' : 'arena-mesa') && l.mes_id === periodo && +l.valor_jornada);
+      if (L.length) return { v: +L[L.length - 1].valor_jornada, origen: 'liquidado' };
+      const mes = (APP.tarArena || []).find(x => x.periodo === periodo)?.filas?.[cat];
+      if (mes && +mes.sueldo) return { v: +mes.sueldo, origen: 'tarmes' };
+    }
+    const t = tarifaPosServ(cat); return t ? { v: +t.monto, origen: 'tarifario' } : { v: 0, origen: null };
+  }
   if (cat === 'MESA DE ENTRADA') {
     const propio = servData('mesa', periodo).venta; if (+propio) return { v: +propio, origen: 'manual' };
     const prev = (APP.servArena || []).filter(x => x.tipo === 'mesa' && x.periodo < periodo && +x.data?.venta).sort((a, b) => b.periodo.localeCompare(a.periodo))[0];
@@ -5840,6 +5851,8 @@ const valoresMesa = periodo => ({ venta: valorServ('MESA DE ENTRADA', periodo, '
 function origenValor(cat, periodo, campo) {
   const r = valorServ(cat, periodo, campo);
   if (r.origen === 'mes') return 'valor de las planillas del mes';
+  if (r.origen === 'liquidado') return 'el valor con el que se liquidó';
+  if (r.origen === 'tarmes') return `tarifario mensual de ${mesLabel(periodo).toLowerCase()}`;
   if (r.origen === 'tarifario') return `Tarifario · <a href="#" onclick="go('tarifario');return false">cambiar</a>`;
   if (r.origen === 'manual') return `cargado acá · <a href="#" onclick="editarVentaMesa();return false">cambiar</a>`;
   if (r.origen === 'anterior') return `el de ${mesLabel(r.desde).toLowerCase()} · <a href="#" onclick="editarVentaMesa();return false">cambiar</a>`;
@@ -7978,6 +7991,26 @@ function lineasProyMail(proy) {
     `Resultado neto estimado (después de Ganancias): ${fmt(proy.neto)}${pct}`, '',
     'El detalle show por show está acá:', proy.url];
 }
+// Acceso al portal de socios, para recordarlo en cada mail. Se carga una vez y queda guardado solo en este navegador
+// (no va en el código ni en la base, porque el código de la app es público).
+const ACC_KEY = 'sbs_acceso_portal';
+function accesoPortal() { try { const v = JSON.parse(localStorage.getItem(ACC_KEY)); return { usuario: v?.usuario || '', clave: v?.clave || '' }; } catch { return { usuario: '', clave: '' }; } }
+function lineasAccesoMail() { const a = accesoPortal(); return a.usuario && a.clave ? ['', `Recuerden que para ingresar al portal el usuario es ${a.usuario} y la contraseña es ${a.clave}.`] : []; }
+const camposAccesoMail = () => { const a = accesoPortal();
+  return `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:12px">
+    <span style="color:var(--text2)"><i class="ti ti-key"></i> Acceso al portal que se recuerda en el mensaje:</span>
+    <input id="acc-u" placeholder="Usuario" value="${esc2(a.usuario)}" autocomplete="off" style="width:130px;font-size:12px">
+    <input id="acc-c" placeholder="Contraseña" value="${esc2(a.clave)}" autocomplete="off" style="width:130px;font-size:12px">
+    <button class="btn btn-sm" onclick="guardarAccesoPortal()">Guardar</button>
+    ${a.usuario && a.clave ? '' : '<span style="color:#b45309">Cargalos una vez y quedan para todos los mensajes.</span>'}</div>`; };
+window.guardarAccesoPortal = function() {
+  const u = (document.getElementById('acc-u')?.value || '').trim(), c = (document.getElementById('acc-c')?.value || '').trim();
+  try { localStorage.setItem(ACC_KEY, JSON.stringify({ usuario: u, clave: c })); } catch { toast('El navegador no dejó guardarlo', 'err'); return; }
+  const tRes = document.getElementById('mail-msg'), tInf = document.getElementById('inf-mail');
+  if (tRes && window._mailRes?.armar) tRes.value = window._mailRes.armar();
+  else if (tInf && window._mailInforme?.armar) tInf.value = window._mailInforme.armar();
+  toast(u && c ? 'Guardado: el mensaje ya recuerda el usuario y la contraseña' : 'Sin usuario y contraseña, el mensaje va sin el recordatorio', 'ok');
+};
 // Mensaje para los socios. proy (opcional): { url, mes } de la proyección del mes siguiente, que se suma al final.
 function informeMailTexto(inf, url, proy) {
   const T = inf.totales;
@@ -7992,6 +8025,7 @@ function informeMailTexto(inf, url, proy) {
     `Resultado neto (después de Ganancias): ${fmt(T.neto)} (${p(T.neto)}% de las ventas)`, '',
     'El estado de resultados completo, el detalle por show y los gráficos están acá:', url,
     ...(proy ? ['', `Asimismo, les comparto la proyección del mes de ${proy.mes}:`, '', ...lineasProyMail(proy)] : []),
+    ...lineasAccesoMail(),
     '', 'Saludos,',
   ].join('\n');
   return { asunto: `Informe Movistar Arena - ${inf.periodoLabel}`, cuerpo };
@@ -8209,8 +8243,9 @@ async function modalLinkInforme(token, inf) {
   const url = informeUrl(token);
   let ctx = { url: null, proy: null, sig: null };
   try { ctx = await contextoMailInforme(inf.tipo, inf.periodo); } catch (e) { console.error(e); }
-  const { asunto, cuerpo } = informeMailTexto(inf, ctx.url || url, ctx.proy);   // en el mail va el link corto del portal, si está activo
-  window._mailInforme = { asunto, cuerpo, url };
+  const armar = () => informeMailTexto(inf, ctx.url || url, ctx.proy).cuerpo;   // en el mail va el link corto del portal, si está activo
+  const { asunto } = informeMailTexto(inf, ctx.url || url, ctx.proy), cuerpo = armar();
+  window._mailInforme = { asunto, cuerpo, url, armar };
   showModal(`<div class="modal" style="max-width:560px">
     <div class="modal-t"><i class="ti ti-link"></i> ${inf.titulo}</div>
     <div class="modal-s">Este link abre el informe sin necesidad de usuario. Solo lo ve quien lo tenga.</div>
@@ -8219,7 +8254,8 @@ async function modalLinkInforme(token, inf) {
       <button class="btn btn-sm" onclick="copiarTexto(window._mailInforme.url,'Link copiado')"><i class="ti ti-copy"></i> Copiar</button>
     </div>
     <div style="font-size:12px;color:var(--text2);margin-bottom:6px">Mail para los socios</div>
-    <textarea id="inf-mail" rows="${ctx.proy ? 22 : 15}" style="width:100%;font-size:12px;font-family:inherit">${cuerpo}</textarea>
+    <textarea id="inf-mail" rows="${ctx.proy ? 24 : 17}" style="width:100%;font-size:12px;font-family:inherit">${cuerpo}</textarea>
+    ${camposAccesoMail()}
     ${ctx.sig && !ctx.proy ? `<div style="font-size:11.5px;color:var(--text2);margin-top:6px"><i class="ti ti-info-circle"></i> La proyección de ${mesLabel(ctx.sig).toLowerCase()} todavía no está publicada. Cuando la publiques, el mensaje suma su link solo.</div>` : ''}
     <div class="modal-f">
       <button class="btn" onclick="closeModal()">Cerrar</button>
@@ -8385,18 +8421,20 @@ window.mailResumenInforme = async function(id, url) {
   try { ctx = await contextoMailInforme(data.tipo, data.periodo); } catch (e) { console.error(e); }
   // Mensaje completo, listo para mandar: resultados + link del informe + (si está publicada) la proyección del mes siguiente
   const inf = data.data || {};
-  m.mensaje = D.esProy
-    ? ['Hola a todos,', '', `Les comparto la proyección del mes de ${mesLabel(data.periodo).split(' ')[0].toLowerCase()} del Movistar Arena:`, '', ...lineasProyMail({ url, ...datosProyMail(inf, data.periodo) }), '', 'Saludos,'].join('\n')
+  const armar = () => D.esProy
+    ? ['Hola a todos,', '', `Les comparto la proyección del mes de ${mesLabel(data.periodo).split(' ')[0].toLowerCase()} del Movistar Arena:`, '', ...lineasProyMail({ url, ...datosProyMail(inf, data.periodo) }), ...lineasAccesoMail(), '', 'Saludos,'].join('\n')
     : inf.totales ? informeMailTexto({ ...inf, periodoLabel: inf.periodoLabel || (D.esAnio ? `Año ${data.periodo}` : mesLabel(data.periodo)) }, url, ctx.proy).cuerpo
-    : ['Hola a todos,', '', `Les comparto el informe de resultados del Movistar Arena de ${mesLabel(data.periodo).toLowerCase()}:`, url, '', 'Saludos,'].join('\n');
-  window._mailRes = { ...m, img };
+    : ['Hola a todos,', '', `Les comparto el informe de resultados del Movistar Arena de ${mesLabel(data.periodo).toLowerCase()}:`, url, ...lineasAccesoMail(), '', 'Saludos,'].join('\n');
+  m.mensaje = armar();
+  window._mailRes = { ...m, img, armar };
   const nombreArch = `SBSocios_${data.tipo === 'proy' ? 'proyeccion_' : ''}${data.periodo}.png`;
   showModal(`<div class="modal modal-lg">
     <div class="modal-t"><i class="ti ti-mail"></i> Resumen para el mail</div>
     <div class="modal-s">Copiá el mensaje y pegalo en el mail, o abrilo directo en tu correo. Podés editarlo acá antes. Los números son los del informe publicado.</div>
     <div class="fg"><label class="fl">Asunto sugerido</label><div style="display:flex;gap:6px"><input value="${esc2(m.asunto)}" readonly style="flex:1" onclick="this.select()"><button class="btn btn-sm" onclick="copiarTexto(window._mailRes.asunto,'Asunto copiado')"><i class="ti ti-copy"></i></button></div></div>
     <div class="fg"><label class="fl">Mensaje</label>
-      <textarea id="mail-msg" rows="${D.esProy ? 12 : ctx.proy ? 22 : 15}" style="width:100%;font-size:12.5px;font-family:inherit;line-height:1.5">${esc2(m.mensaje)}</textarea>
+      <textarea id="mail-msg" rows="${D.esProy ? 14 : ctx.proy ? 24 : 17}" style="width:100%;font-size:12.5px;font-family:inherit;line-height:1.5">${esc2(m.mensaje)}</textarea>
+      ${camposAccesoMail()}
       ${ctx.sig && !ctx.proy ? `<div style="font-size:11.5px;color:var(--text2);margin-top:4px"><i class="ti ti-info-circle"></i> La proyección de ${mesLabel(ctx.sig).toLowerCase()} todavía no está publicada. Cuando la publiques, el mensaje suma su link solo.</div>` : ''}
       <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:6px">
         <button class="btn btn-sm" onclick="copiarTexto(document.getElementById('mail-msg').value,'Mensaje copiado: pegalo en el mail')"><i class="ti ti-copy"></i> Copiar mensaje</button>
