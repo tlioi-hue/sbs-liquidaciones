@@ -8880,9 +8880,19 @@ function mailArmar({ asunto, parrafos }, m = mailCfg()) {
   const texto = ps.map(x => x.replace(/<a href="([^"]+)">([^<]*)<\/a>/g, '$2\n$1').replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&')).join('\n\n');
   return { asunto, html, texto, para: m.para || [], cc: m.cc || [] };
 }
+// Antes de mandar un mail se confirma que el script publicado sea el que envía desde Gmail con la firma (versión 3).
+// El anterior los mandaba por el servidor compartido de Google, sin firma y más propenso a caer en spam: con ese no se envía nada.
+const SCRIPT_MIN = 3;
+async function scriptAlDia(cfg) {
+  if (!cfg && window._scriptV >= SCRIPT_MIN) return;
+  const j = await driveLlamar({ accion: 'probar' }, cfg || driveCfg());
+  if (!cfg) window._scriptV = j.v || 1;
+  if (!(j.v >= SCRIPT_MIN)) throw new Error('el script de Google es la versión anterior: pegá el nuevo, agregale el servicio «Gmail API», ejecutá «configurar» y publicá una versión nueva');
+}
 async function mailEnviar(aviso, { prueba = false, cfg } = {}) {
   const x = mailArmar(aviso, cfg || mailCfg());
   if (!prueba && !x.para.length) throw new Error('falta indicar a quién avisar');
+  await scriptAlDia();
   try { return await driveLlamar({ accion: prueba ? 'mailPrueba' : 'mail', para: x.para, cc: x.cc, asunto: x.asunto, html: x.html, texto: x.texto }); }
   catch (e) { throw new Error(/Accion desconocida/.test(e.message) ? 'el script de Google es la versión anterior: pegá el nuevo, ejecutá «configurar» y publicá una versión nueva' : e.message); }
 }
@@ -8910,20 +8920,22 @@ function avisoFact(facs, carpetaUrl) {
 const servMailDe = (tipo, periodo, n) => servData(tipo, periodo).mail?.[servDriveKey(tipo, n)] || null;
 async function enviarAvisoServ(tipo, periodo, n) {
   const dr = servDriveDe(tipo, periodo, n); if (!dr?.url) throw new Error('primero hay que subirlo a Drive');
-  await mailEnviar(tipo === 'cargas' ? avisoCargas(periodo, n, dr) : avisoMesa(periodo, dr));
+  const j = await mailEnviar(tipo === 'cargas' ? avisoCargas(periodo, n, dr) : avisoMesa(periodo, dr));
   const d = servData(tipo, periodo); d.mail = { ...(d.mail || {}), [servDriveKey(tipo, n)]: new Date().toISOString() };
   await servGuardar(tipo, periodo, d);
+  return j;
 }
 async function enviarAvisoQuincena(qId) {
   const q = APP.quincenas.find(x => x.id === qId), dr = driveReg()['q:' + qId]?.drive; if (!dr?.url) throw new Error('primero hay que subirlo a Drive');
-  await mailEnviar(avisoQuincena(q, dr));
+  const j = await mailEnviar(avisoQuincena(q, dr));
   await driveRegSet('q:' + qId, { mail: new Date().toISOString() });
+  return j;
 }
 async function publicarServ(tipo, periodo, n) {
   const r = { dr: await subirServDriveAuto(tipo, periodo, n), mail: null };
   if (r.dr?.ok && mailActivo()) {
     if (servMailDe(tipo, periodo, n)) r.mail = { ok: false, ya: true };
-    else try { await enviarAvisoServ(tipo, periodo, n); r.mail = { ok: true }; } catch (e) { r.mail = { ok: false, error: e.message }; }
+    else try { r.mail = { ok: true, firma: (await enviarAvisoServ(tipo, periodo, n))?.firma }; } catch (e) { r.mail = { ok: false, error: e.message }; }
   }
   return r;
 }
@@ -8933,12 +8945,14 @@ async function publicarQuincena(qId) {
   try { r.dr = { ok: true, ...(await subirQuincenaDrive(qId)) }; } catch (e) { r.dr = { ok: false, error: e.message }; return r; }
   if (mailActivo()) {
     if (driveReg()['q:' + qId]?.mail) r.mail = { ok: false, ya: true };
-    else try { await enviarAvisoQuincena(qId); r.mail = { ok: true }; } catch (e) { r.mail = { ok: false, error: e.message }; }
+    else try { r.mail = { ok: true, firma: (await enviarAvisoQuincena(qId))?.firma }; } catch (e) { r.mail = { ok: false, error: e.message }; }
   }
   return r;
 }
 const textoPublicado = r => (r.dr ? (r.dr.ok ? ` Subida a Drive (${r.dr.carpeta}).` : ` No se pudo subir a Drive: ${r.dr.error}.`) : '')
-  + (r.mail ? (r.mail.ok ? ' Mail enviado.' : r.mail.ya ? ' El mail ya se había enviado: si hace falta, reenvialo con el botón.' : ` No se pudo enviar el mail: ${r.mail.error}.`) : '');
+  + (r.mail ? (r.mail.ok ? ` Mail enviado${notaFirma(r.mail.firma)}.` : r.mail.ya ? ' El mail ya se había enviado: si hace falta, reenvialo con el botón.' : ` No se pudo enviar el mail: ${r.mail.error}.`) : '');
+// Cómo salió la firma: el script nuevo la toma de Gmail; el anterior (o sin el servicio «Gmail API») manda sin firma.
+const notaFirma = f => f === 'si' || f === 'no-tiene' ? '' : ' (salió sin tu firma de Gmail: falta actualizar el script o agregarle el servicio «Gmail API»)';
 const publicadoMal = r => !!((r.dr && !r.dr.ok) || (r.mail && !r.mail.ok && !r.mail.ya));
 // Texto para los carteles de confirmación: qué va a pasar solo al liquidar / cerrar.
 function notaPublicar(sube, yaAvisado) { return !sube ? '' : mailActivo() && !yaAvisado ? 'El Excel se sube a Drive y se envía el mail a Administración.' : 'El Excel se sube a Drive.'; }
@@ -8953,14 +8967,14 @@ window.enviarMailServ = async function(tipo, n) {
   const periodo = S_SERV.mes, dr = servDriveDe(tipo, periodo, n); if (!mailListo() || !dr) { modalDrive(); return; }
   if (!confirmarMail(tipo === 'cargas' ? avisoCargas(periodo, n, dr) : avisoMesa(periodo, dr), servMailDe(tipo, periodo, n))) return;
   loading(true);
-  try { await enviarAvisoServ(tipo, periodo, n); loading(false); toast('Mail enviado', 'ok'); } catch (e) { loading(false); toast('No se pudo enviar el mail: ' + e.message, 'err'); }
+  try { const j = await enviarAvisoServ(tipo, periodo, n); loading(false); toast('Mail enviado' + notaFirma(j?.firma), 'ok'); } catch (e) { loading(false); toast('No se pudo enviar el mail: ' + e.message, 'err'); }
   render();
 };
 window.enviarMailQuincena = async function(qId) {
   const q = APP.quincenas.find(x => x.id === qId), reg = driveReg()['q:' + qId] || {}; if (!mailListo() || !reg.drive) { modalDrive(); return; }
   if (!confirmarMail(avisoQuincena(q, reg.drive), reg.mail)) return;
   loading(true);
-  try { await enviarAvisoQuincena(qId); loading(false); toast('Mail enviado', 'ok'); } catch (e) { loading(false); toast('No se pudo enviar el mail: ' + e.message, 'err'); }
+  try { const j = await enviarAvisoQuincena(qId); loading(false); toast('Mail enviado' + notaFirma(j?.firma), 'ok'); } catch (e) { loading(false); toast('No se pudo enviar el mail: ' + e.message, 'err'); }
   render();
 };
 window.subirQuincenaDriveManual = async function(qId) {
@@ -9014,20 +9028,29 @@ window.enviarAvisoFact = async function() {
     const d0 = factDestinoDrive(sel[0]);
     const j = await driveLlamar({ accion: 'probar', carpeta: d0.carpeta, mes: d0.mes });
     if (!j.mesUrl) throw new Error(j.v ? 'no encuentro la carpeta del mes en Drive' : 'el script de Google es la versión anterior: pegá el nuevo, ejecutá «configurar» y publicá una versión nueva');
-    await mailEnviar(avisoFact(sel, j.mesUrl));
+    const jm = await mailEnviar(avisoFact(sel, j.mesUrl));
     const iso = new Date().toISOString();
     for (const f of sel) { const detalle = { ...f.detalle, drive: { ...f.detalle.drive, mail: iso } }; const { error } = await sb.from('facturaciones').update({ detalle }).eq('id', f.id); if (!error) f.detalle = detalle; }
-    loading(false); closeModal(); toast(`Mail enviado con ${sel.length} planilla${sel.length !== 1 ? 's' : ''}`, 'ok'); render();
+    loading(false); closeModal(); toast(`Mail enviado con ${sel.length} planilla${sel.length !== 1 ? 's' : ''}${notaFirma(jm?.firma)}`, 'ok'); render();
   } catch (e) { loading(false); toast('No se pudo enviar el mail: ' + e.message, 'err'); }
 };
 window.probarMailDrive = async function() {
   const { cfg, error } = leerDriveForm(); if (error) { drMsg(esc2(error), 'err'); return; }
   if (!cfg.url || !cfg.clave) { drMsg('Primero conectá Drive (URL y clave).', 'err'); return; }
+  const a = $v('dr-prueba-a').toLowerCase();
+  if (a && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(a)) { drMsg('La casilla para la prueba no parece un mail.', 'err'); return; }
   drMsg('Enviando la prueba…');
   try {
-    const hoy = mesActual();
-    const j = await driveLlamar({ accion: 'mailPrueba', ...(({ asunto, html, texto }) => ({ asunto, html, texto }))(mailArmar(avisoCargas(hoy, 1, { url: 'https://drive.google.com/' }), cfg.mail)) }, cfg);
-    drMsg(`Prueba enviada a ${esc2(j.a || 'tu casilla')}. Es el mail de Cargas de ejemplo, solo para vos.`, 'ok');
+    // El último Excel de cargas que haya en Drive, para que la prueba sea igual a un mail real (mismo texto, mismo link).
+    const hoy = mesActual(), sem = semanasDelMes(hoy).filter(w => servDriveDe('cargas', hoy, w.n)?.url).pop();
+    const aviso = sem ? avisoCargas(hoy, sem.n, servDriveDe('cargas', hoy, sem.n)) : avisoCargas(hoy, 1, { url: 'https://drive.google.com/drive/folders/' + ((cfg.carpetasCargas || {})[hoy.slice(0, 4)] || '') });
+    const { asunto, html, texto } = mailArmar(aviso, cfg.mail);
+    await scriptAlDia(cfg);
+    const j = await driveLlamar({ accion: 'mailPrueba', asunto, html, texto, ...(a ? { a } : {}) }, cfg);
+    const firma = j.firma === 'si' ? 'Salió con tu firma de Gmail.' : j.firma === 'no-tiene' ? 'Tu cuenta de Gmail no tiene firma configurada, así que salió sin firma.'
+      : j.firma === 'sin-servicio' ? '<strong>Salió sin firma:</strong> en el script falta agregar el servicio «Gmail API» (Servicios → +), ejecutar «configurar» y publicar una versión nueva.'
+      : '<strong>El script de Google es el anterior:</strong> salió sin firma y por el servidor compartido de Google, que es más propenso a caer en spam. Pegá el script nuevo.';
+    drMsg(`Prueba enviada a ${esc2(j.a || 'tu casilla')}: es el mail de Cargas, solo a esa casilla. ${firma}`, j.firma === 'si' || j.firma === 'no-tiene' ? 'ok' : 'err');
   } catch (e) { drMsg('No se pudo enviar la prueba: ' + esc2(/Accion desconocida/.test(e.message) ? 'el script de Google es la versión anterior. Pegá el nuevo, ejecutá «configurar» y publicá una versión nueva' : e.message) + '.', 'err'); }
 };
 
@@ -9057,8 +9080,9 @@ window.modalDrive = function() {
       <ol style="margin:8px 0 0 18px;padding:0;line-height:1.6">
         <li>Entrá a <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">script.google.com</a> con tu cuenta de SBS y creá un proyecto nuevo.</li>
         <li>Dejá el editor vacío (Ctrl+A y Supr), pegá el script y guardá. <button class="btn btn-sm" onclick="copiarScriptDrive()"><i class="ti ti-copy"></i> Copiar script</button></li>
+        <li>A la izquierda, en <strong>Servicios</strong>, tocá el <strong>+</strong>, elegí <strong>Gmail API</strong> y <strong>Agregar</strong> (es para que los mails lleven tu firma).</li>
         <li>Elegí la función <strong>configurar</strong>, tocá <strong>Ejecutar</strong> y aceptá los permisos. En el registro aparece la <strong>clave</strong> (64 letras y números).</li>
-        <li><strong>Implementar → Nueva implementación → Aplicación web</strong>. Ejecutar como: <em>Yo</em>. Quién tiene acceso: <em>Cualquier usuario</em>. Copiá la URL.</li>
+        <li><strong>Implementar → Nueva implementación → Aplicación web</strong>. Ejecutar como: <em>Yo</em>. Quién tiene acceso: <em>Cualquier usuario</em>. Copiá la URL. Si ya estaba publicado: <strong>Administrar implementaciones → lápiz → Nueva versión</strong>.</li>
         <li>Pegá acá abajo la URL, la clave y el link de cada carpeta.</li>
       </ol>
     </details>
@@ -9074,17 +9098,20 @@ window.modalDrive = function() {
     </div>
     <div style="border-top:1px solid var(--border);margin-top:14px;padding-top:12px">
       <div style="font-weight:600;font-size:13.5px"><i class="ti ti-mail"></i> Aviso por mail a Administración</div>
-      <div style="font-size:12.5px;color:var(--text2);margin:4px 0 2px">Sale desde tu cuenta, con el texto de siempre y el link al archivo: cargas al liquidar la semana, mesa de entrada al liquidar el mes y orientadores al cerrar la quincena. El de facturación lo mandás vos desde Facturación, con «Avisar a Administración».</div>
+      <div style="font-size:12.5px;color:var(--text2);margin:4px 0 2px">Sale de tu Gmail como si lo mandaras vos, con tu firma, el texto de siempre y el link al archivo: cargas al liquidar la semana, mesa de entrada al liquidar el mes y orientadores al cerrar la quincena. El de facturación lo mandás vos desde Facturación, con «Avisar a Administración».</div>
       <label class="fl" style="margin-top:8px">Para</label>
       <input id="dr-para" value="${esc2(mc.para.join(', '))}" placeholder="casilla@show-bs.com" autocomplete="off" spellcheck="false">
       <label class="fl" style="margin-top:8px">Con copia <span style="font-weight:400">· separadas por coma</span></label>
       <input id="dr-cc" value="${esc2(mc.cc.join(', '))}" autocomplete="off" spellcheck="false">
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px">
         <div><label class="fl">Saludo</label><input id="dr-saludo" value="${esc2(mc.saludo)}" autocomplete="off"></div>
-        <div><label class="fl">Firma <span style="font-weight:400">· opcional</span></label><input id="dr-firma" value="${esc2(mc.firma)}" autocomplete="off"></div></div>
+        <div><label class="fl">Texto al pie <span style="font-weight:400">· opcional; la firma es la de tu Gmail</span></label><input id="dr-firma" value="${esc2(mc.firma)}" autocomplete="off"></div></div>
       <div style="display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:10px;font-size:13px">
         <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="dr-mail-activo" style="width:auto" ${mc.activo === false ? '' : 'checked'}> Enviar solos (si no, quedan los botones para mandarlos a mano)</label>
-        <button class="btn btn-sm" onclick="probarMailDrive()"><i class="ti ti-mail-check"></i> Mandarme uno de prueba</button></div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;font-size:13px">
+        <button class="btn btn-sm" onclick="probarMailDrive()"><i class="ti ti-mail-check"></i> Mandar uno de prueba</button>
+        <span style="color:var(--text2)">a</span><input id="dr-prueba-a" placeholder="mi casilla (o escribí otra de SBS que manejes)" autocomplete="off" spellcheck="false" style="flex:1;min-width:220px;padding:4px 8px"></div>
     </div>
     <div id="dr-res" style="font-size:12.5px;margin-top:10px;min-height:18px;line-height:1.5"></div>
     ${nPend ? `<div style="border-top:1px solid var(--border);margin-top:8px;padding-top:10px;font-size:13px">
@@ -10825,10 +10852,10 @@ function resetInactivityTimer() {
 </script>
 <script type="text/plain" id="drive-gs">
 /**
- * SBS Liquidaciones -> Google Drive y avisos por mail (version 2)
+ * SBS Liquidaciones -> Google Drive y avisos por mail (version 3)
  * Recibe cada Excel (facturacion, cargas, mesa de entrada, quincenas) y lo guarda en la carpeta
- * del mes ("11. DICIEMBRE") dentro de la carpeta del anio. Tambien envia, desde tu cuenta, el mail
- * de aviso a Administracion con el link al archivo.
+ * del mes ("11. DICIEMBRE") dentro de la carpeta del anio. Tambien envia el mail de aviso a
+ * Administracion con el link al archivo: sale de tu Gmail, como si lo mandaras vos, con tu firma.
  *
  * PUESTA EN MARCHA (una sola vez)
  *  1) Arriba, elegi la funcion "configurar" y toca "Ejecutar". Acepta los permisos.
@@ -10839,14 +10866,17 @@ function resetInactivityTimer() {
  *  3) En SBS Liquidaciones > Facturacion > Drive, pega la URL y la clave.
  *
  * SI YA LO TENIAS PUBLICADO Y PEGASTE ESTA VERSION NUEVA
- *  1) Ejecuta "configurar" otra vez: Google pide el permiso nuevo (enviar mails). La clave no cambia.
- *  2) Implementar > Administrar implementaciones > lapiz > Version: "Nueva version" > Implementar.
+ *  1) A la izquierda, en "Servicios", toca el "+", elegi "Gmail API" y "Agregar".
+ *     (Es lo que permite leer tu firma de Gmail. Sin eso los mails salen sin firma.)
+ *  2) Ejecuta "configurar" otra vez: Google pide el permiso nuevo (Gmail). La clave no cambia.
+ *     En el registro tiene que decir "Firma de Gmail: encontrada".
+ *  3) Implementar > Administrar implementaciones > lapiz > Version: "Nueva version" > Implementar.
  *     La URL sigue siendo la misma.
  *
  * Nadie puede usar la URL sin la clave. Para cambiarla, ejecuta "cambiarClave".
  * Los mails solo pueden salir a casillas del dominio indicado en DOMINIO_MAIL.
  */
-var VERSION = 2;
+var VERSION = 3;
 var DOMINIO_MAIL = 'show-bs.com';
 var MESES = ['ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO', 'JULIO', 'AGOSTO', 'SEPTIEMBRE', 'OCTUBRE', 'NOVIEMBRE', 'DICIEMBRE'];
 var TIPO_XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -10859,7 +10889,9 @@ function configurar() {
     p.setProperty('CLAVE', clave);
   }
   DriveApp.getRootFolder();            // hace que Google pida el permiso de Drive
-  MailApp.getRemainingDailyQuota();    // y el de enviar mails
+  GmailApp.getAliases();               // y el de Gmail, para enviar los avisos desde tu cuenta
+  var f = firmaGmail();
+  Logger.log('Firma de Gmail: ' + (f === null ? 'NO se pudo leer. Agrega el servicio "Gmail API" (Servicios > +) y ejecuta de nuevo.' : f ? 'encontrada' : 'tu cuenta no tiene firma configurada'));
   Logger.log('CLAVE: ' + clave);
 }
 
@@ -10965,22 +10997,42 @@ function limpiarMails(lista) {
   });
 }
 
+// Firma de Gmail de la cuenta (HTML). Devuelve '' si no hay firma y null si no se pudo leer
+// (falta agregar el servicio "Gmail API" o autorizarlo).
+function firmaGmail() {
+  try {
+    var lista = Gmail.Users.Settings.SendAs.list('me').sendAs || [], elegido = null;
+    for (var i = 0; i < lista.length; i++) if (lista[i].isPrimary) elegido = lista[i];
+    for (var j = 0; j < lista.length && !elegido; j++) if (lista[j].isDefault) elegido = lista[j];
+    if (!elegido) elegido = lista[0];
+    return (elegido && elegido.signature) || '';
+  } catch (err) { return null; }
+}
+
+// Arma y envia desde Gmail (igual que un mail escrito a mano), con la firma al pie.
+function despachar(para, cc, asunto, html, texto) {
+  var firma = firmaGmail();
+  var op = { htmlBody: String(html) + (firma ? '<div><br></div><div>-- </div>' + firma : '') };
+  if (cc && cc.length) op.cc = cc.join(',');
+  GmailApp.sendEmail(para.join(','), String(asunto).slice(0, 200), String(texto || ''), op);
+  return firma === null ? 'sin-servicio' : firma ? 'si' : 'no-tiene';
+}
+
 function enviarMail(d) {
   var para = limpiarMails(d.para), cc = limpiarMails(d.cc);
   if (!para.length || !d.asunto || !d.html) throw new Error('Faltan datos del mail');
   if (para.length + cc.length > 15) throw new Error('Demasiados destinatarios');
-  var op = { htmlBody: String(d.html) };
-  if (cc.length) op.cc = cc.join(',');
-  MailApp.sendEmail(para.join(','), String(d.asunto).slice(0, 200), String(d.texto || ''), op);
-  return { ok: true, enviados: para.length + cc.length };
+  var firma = despachar(para, cc, d.asunto, d.html, d.texto);
+  return { ok: true, enviados: para.length + cc.length, firma: firma };
 }
 
-// Manda el mismo mail solo a tu propia casilla, para ver como queda antes de activarlo.
+// Manda el mismo mail a una sola casilla, para ver como llega antes de confiar en los automaticos:
+// a la tuya, o a otra de la empresa que indiques (por ejemplo una que tambien manejes vos).
 function mailPrueba(d) {
-  var yo = Session.getEffectiveUser().getEmail();
-  if (!yo || !d.asunto || !d.html) throw new Error('Faltan datos del mail');
-  MailApp.sendEmail(yo, '[PRUEBA] ' + String(d.asunto).slice(0, 190), String(d.texto || ''), { htmlBody: String(d.html) });
-  return { ok: true, enviados: 1, a: yo };
+  var a = d.a ? limpiarMails([d.a])[0] : Session.getEffectiveUser().getEmail();
+  if (!a || !d.asunto || !d.html) throw new Error('Faltan datos del mail');
+  var firma = despachar([a], [], '[PRUEBA] ' + String(d.asunto).slice(0, 190), d.html, d.texto);
+  return { ok: true, enviados: 1, a: a, firma: firma };
 }
 </script>
 </body>
