@@ -3091,6 +3091,7 @@ function renderQCard(q, isRRHH) {
       ${isRRHH && q.cerrada && !esAnexo ? `<button class="btn btn-sm" onclick="reabrirQuincenaArena('${q.id}')"><i class="ti ti-lock-open"></i> Reabrir</button>` : ''}
       ${liqs.length ? `<button class="btn btn-sm" onclick="verLiqsQ('${q.id}')"><i class="ti ti-list"></i> Liquidaciones (${liqs.length})</button>` : ''}
       ${liqs.length ? `<button class="btn btn-sm" onclick="exportLiqsQuincena('${q.id}')"><i class="ti ti-file-spreadsheet"></i> Exportar Excel</button>` : ''}
+      ${liqs.length && !esAnexo ? quincenaDriveBtns(q) : ''}
     </div>
   </div>`;
 }
@@ -3488,6 +3489,7 @@ window.previaCierre = function(qId, definitivo) {
         </div>`;
       }).join('')}
     </div>
+    ${definitivo && notaPublicar(subeQuin(q), driveReg()['q:' + qId]?.mail) ? `<div class="alert alert-info" style="margin-top:10px"><i class="ti ti-brand-google-drive"></i> <span>Al confirmar el cierre: ${notaPublicar(subeQuin(q), driveReg()['q:' + qId]?.mail)}</span></div>` : ''}
     <div class="modal-f">
       <button class="btn" onclick="closeModal()">Cerrar</button>
       <button class="btn" onclick="exportPreviewQuincena(${JSON.stringify(cons).replace(/"/g,'&quot;')}, '${q.nombre}')">
@@ -3559,8 +3561,10 @@ window.confirmarCierre = async function(qId, cons) {
   loading(true);
   await sb.from('liquidaciones').insert(rows);
   await sb.from('quincenas').update({ cerrada:true }).eq('id', qId);
+  await fetchAll();
+  const pub = await publicarQuincena(qId);
   loading(false);
-  closeModal(); toast('Quincena cerrada y liquidaciones generadas', 'ok'); await go('arena');
+  closeModal(); toast('Quincena cerrada y liquidaciones generadas.' + textoPublicado(pub), publicadoMal(pub) ? 'err' : 'ok'); await go('arena');
 };
 
 // Reabrir una quincena cerrada de Arena: borra las liquidaciones generadas al cerrar
@@ -3595,6 +3599,7 @@ window.reabrirQuincenaArena = async function(qId) {
   const { error: eq } = await sb.from('quincenas').update({ cerrada: false }).eq('id', qId);
   loading(false);
   if (eq) { toast('No se pudo reabrir: ' + eq.message, 'err'); return; }
+  if (driveReg()['q:' + qId]?.drive) await driveRegSet('q:' + qId, { drive: null });   // el Excel de Drive quedó viejo: se reemplaza al volver a cerrar
   toast('Quincena reabierta — combiná los duplicados y volvé a cerrar', 'ok');
   await go('arena');
 };
@@ -5011,54 +5016,29 @@ window.exportLiqsEvento = function(evId) {
   exportXLSX(buildExportRows(liqs), `liquidaciones_${ev.nombre.replace(/\s+/g,'_')}.xlsx`);
 };
 
-window.exportLiqsQuincena = function(qId) {
-  const q    = APP.quincenas.find(x => x.id === qId);
-  const liqs = APP.liquidaciones.filter(l => l.quincena_id === qId);
-  if (!liqs.length) { alert('Sin liquidaciones para exportar'); return; }
-  // Para quincenas, incluir detalle de jornadas en filas separadas
-  const rows = [];
+// Excel de liquidación de una quincena de Arena (una fila por persona y debajo sus jornadas).
+// Lleva el nombre con el que se guarda en Drive: "Liquidación 2da Quincena de Noviembre [Orientadores]".
+function quincenaExcel(qId) {
+  const q = APP.quincenas.find(x => x.id === qId), liqs = APP.liquidaciones.filter(l => l.quincena_id === qId);
+  if (!q || !liqs.length || typeof ExcelJS === 'undefined') return null;
+  const header = ['CUIL', 'Apellido y nombre', 'CBU', 'Área', 'Quincena', 'Jornadas totales', 'Total ($)', 'Fecha jornada', 'Show', 'Posición jornada', 'Monto jornada ($)'];
+  const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Liquidaciones'), MON = '"$"#,##0.00';
+  [16, 22, 26, 14, 20, 12, 12, 12, 28, 16, 14].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+  const fila = vals => { const r = ws.addRow(vals); for (let c = 1; c <= header.length; c++) r.getCell(c).font = { ...XL_FUENTE_GRAL }; return r; };
+  fila(header);
   liqs.forEach(l => {
     const p = APP.personal.find(x => x.id === l.persona_id);
-    // Fila resumen
-    const nombre = p ? nombreExport(p.apellido, p.nombre) : normExport(l.persona_nombre||'');
-    rows.push({
-      'CUIL':  p?.cuil  || '',
-      'Apellido y nombre': nombre,
-      'CBU':   p?.cbu   || '',
-      'Área': 'Movistar Arena',
-      'Quincena': l.quincena_nombre || '',
-      'Jornadas totales': l.jornadas,
-      'Total ($)': l.total,
-      'Fecha jornada': '',
-      'Show': '',
-      'Posición jornada': '',
-      'Monto jornada ($)': '',
-    });
-    if (l.detalle && l.detalle.length) {
-      l.detalle.forEach(d => {
-        rows.push({
-          'CUIL': '',
-          'Apellido y nombre': '',
-          'CBU': '',
-          'Área': '',
-          'Quincena': '',
-          'Jornadas totales': '',
-          'Total ($)': '',
-          'Fecha jornada': fd(d.fecha),
-          'Show': d.ev_nombre || d.evNombre || '',
-          'Posición jornada': d.posicion,
-          'Monto jornada ($)': d.monto,
-        });
-      });
-    }
+    const nombre = p ? nombreExport(p.apellido, p.nombre) : normExport(l.persona_nombre || '');
+    fila([p?.cuil || '', nombre, p?.cbu || '', 'Movistar Arena', l.quincena_nombre || '', l.jornadas, l.total, '', '', '', '']).getCell(7).numFmt = MON;
+    (Array.isArray(l.detalle) ? l.detalle : []).forEach(d => { fila(['', '', '', '', '', '', '', fd(d.fecha), d.ev_nombre || d.evNombre || '', d.posicion, d.monto]).getCell(11).numFmt = MON; });
   });
-  const header = ['CUIL','Apellido y nombre','CBU','Área','Quincena','Jornadas totales','Total ($)','Fecha jornada','Show','Posición jornada','Monto jornada ($)'];
-  const aoa = [header, ...rows.map(r => header.map(h => r[h] ?? ''))];
-  const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws['!cols'] = [16,22,26,14,20,12,12,12,28,16,14].map(w => ({ wch:w }));
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Liquidaciones');
-  XLSX.writeFile(wb, `liquidaciones_${q.nombre.replace(/\s+/g,'_')}.xlsx`);
+  return { wb, q, archivo: `Liquidación ${String(q.nombre || '').replace(/\bquincena\b/i, 'Quincena').replace(/[\\/:*?"<>|]/g, '-')} [Orientadores].xlsx` };
+}
+window.exportLiqsQuincena = async function(qId) {
+  if (typeof ExcelJS === 'undefined') { toast('No se pudo cargar el generador de Excel. Reintentá.', 'err'); return; }
+  const x = quincenaExcel(qId);
+  if (!x) { alert('Sin liquidaciones para exportar'); return; }
+  await xlDescargar(x.wb, x.archivo);
   toast('Excel exportado', 'ok');
 };
 
@@ -5692,7 +5672,8 @@ async function pgFacturacion(el, ac) {
         <input type="file" id="fact-file" accept="application/pdf" style="display:none" onchange="subirFacturaArena(this)">
         <div style="display:flex;gap:6px">
           <input type="file" id="paq-file" accept=".json,application/json" style="display:none" onchange="leerPaquete(this)">
-          <button class="btn" onclick="modalDrive()" title="${driveConectado() ? 'Los Excel se suben solos a Google Drive al guardar' : 'Conectar con Google Drive para que los Excel se suban solos'}"><i class="ti ti-brand-google-drive"${driveActivo() ? ' style="color:var(--green)"' : ''}></i> Drive${driveConectado() ? (() => { const n = factsSinDrive().length + servSinDrive().length; return n ? ` <span class="badge bw" style="font-size:10px">${n} sin subir</span>` : ''; })() : ''}</button>
+          ${mailListo() ? `<button class="btn" onclick="modalAvisoFact()" title="Mandar el mail a Administración con las planillas subidas a Drive desde el último aviso"><i class="ti ti-mail-forward"></i> Avisar a Administración${(n => n ? ` <span class="badge bw" style="font-size:10px">${n}</span>` : '')(factsSinAviso().length)}</button>` : ''}
+          <button class="btn" onclick="modalDrive()" title="${driveConectado() ? 'Los Excel se suben solos a Google Drive al guardar' : 'Conectar con Google Drive para que los Excel se suban solos'}"><i class="ti ti-brand-google-drive"${driveActivo() ? ' style="color:var(--green)"' : ''}></i> Drive${driveConectado() ? (() => { const n = factsSinDrive().length + servSinDrive().length + quinSinDrive().length; return n ? ` <span class="badge bw" style="font-size:10px">${n} sin subir</span>` : ''; })() : ''}</button>
           <button class="btn" onclick="document.getElementById('paq-file').click()" title="Carga de una vez facturaciones, tarifario, cargas y mesa de entrada armados desde las planillas"><i class="ti ti-package-import"></i> Importar paquete de datos</button>
           <button class="btn btn-primary" onclick="document.getElementById('fact-file').click()"><i class="ti ti-upload"></i> Procesar nuevo pedido</button>
         </div>
@@ -7635,14 +7616,14 @@ window.liquidarSemanaCargas = async function(n) {
       periodo: `Cargas · ${w.label} · ${w.rango}`, posicion: 'Cargas', jornadas: dias, valor_jornada: sueldo, total: dias * sueldo, estado: 'aprobado', detalle: { semana: n, desde: w.desde, hasta: w.hasta } } : null; }).filter(Boolean);
   if (!rows.length) { toast('No hay jornadas en esa semana', 'err'); return; }
   const sinCbu = rows.filter(r => !persDe(r.persona_id)?.cbu).length;
-  if (!confirm(`Liquidar ${w.label} (${w.rango}): ${rows.length} persona${rows.length > 1 ? 's' : ''}, ${fmt(rows.reduce((a, r) => a + r.total, 0))}.${sinCbu ? `\n\nAtención: ${sinCbu} sin CBU en el padrón.` : ''}`)) return;
+  if (!confirm(`Liquidar ${w.label} (${w.rango}): ${rows.length} persona${rows.length > 1 ? 's' : ''}, ${fmt(rows.reduce((a, r) => a + r.total, 0))}.${sinCbu ? `\n\nAtención: ${sinCbu} sin CBU en el padrón.` : ''}${(t => t ? '\n\n' + t : '')(notaPublicar(subeServ('cargas', periodo), servMailDe('cargas', periodo, n)))}`)) return;
   loading(true);
   const { error } = await sb.from('liquidaciones').insert(rows);
   loading(false);
   if (error) { toast('No se pudo liquidar: ' + error.message, 'err'); return; }
   await fetchAll();
-  loading(true); const dr = await subirServDriveAuto('cargas', periodo, n); loading(false);
-  toast(!dr ? `${w.label} liquidada` : dr.ok ? `${w.label} liquidada y subida a Drive (${dr.carpeta})` : `${w.label} liquidada. No se pudo subir a Drive: ${dr.error}`, dr && !dr.ok ? 'err' : 'ok'); render();
+  loading(true); const pub = await publicarServ('cargas', periodo, n); loading(false);
+  toast(`${w.label} liquidada.${textoPublicado(pub)}`, publicadoMal(pub) ? 'err' : 'ok'); render();
 };
 window.liquidarMesa = async function() {
   const periodo = S_SERV.mes, d = servData('mesa', periodo), t = valoresMesa(periodo);
@@ -7651,14 +7632,14 @@ window.liquidarMesa = async function() {
   const rows = d.personas.map(pid => ({ persona_id: pid, persona_nombre: nomPers(persDe(pid)), area: 'Movistar Arena', lugar_fijo: 'arena-mesa', lugar_nombre: 'Mesa de entrada', mes_id: periodo,
     periodo: `Mesa de entrada · ${mesLabel(periodo)}`, posicion: 'Mesa de entrada', jornadas: (d.pres[pid] || []).length, valor_jornada: t.sueldo, total: t.sueldo, estado: 'aprobado', detalle: { mensual: true, venta: t.venta, ausencias: d.aus?.[pid] || [] } }));
   const nAus = d.personas.reduce((a, pid) => a + (d.aus?.[pid] || []).length, 0);
-  if (!confirm(`Liquidar mesa de entrada de ${mesLabel(periodo).toLowerCase()}: ${fmt(t.sueldo * rows.length)} (mensual completo).${nAus ? `\n\nHay ${nAus} ausencia${nAus !== 1 ? 's' : ''} registrada${nAus !== 1 ? 's' : ''}: quedan anotadas, pero no descuentan del mensual.` : ''}`)) return;
+  if (!confirm(`Liquidar mesa de entrada de ${mesLabel(periodo).toLowerCase()}: ${fmt(t.sueldo * rows.length)} (mensual completo).${nAus ? `\n\nHay ${nAus} ausencia${nAus !== 1 ? 's' : ''} registrada${nAus !== 1 ? 's' : ''}: quedan anotadas, pero no descuentan del mensual.` : ''}${(t => t ? '\n\n' + t : '')(notaPublicar(subeServ('mesa', periodo), servMailDe('mesa', periodo, 0)))}`)) return;
   loading(true);
   const { error } = await sb.from('liquidaciones').insert(rows);
   loading(false);
   if (error) { toast('No se pudo liquidar: ' + error.message, 'err'); return; }
   await fetchAll();
-  loading(true); const dr = await subirServDriveAuto('mesa', periodo, 0); loading(false);
-  toast(!dr ? 'Mesa de entrada liquidada' : dr.ok ? `Mesa de entrada liquidada y subida a Drive (${dr.carpeta})` : `Mesa de entrada liquidada. No se pudo subir a Drive: ${dr.error}`, dr && !dr.ok ? 'err' : 'ok'); render();
+  loading(true); const pub = await publicarServ('mesa', periodo, 0); loading(false);
+  toast(`Mesa de entrada liquidada.${textoPublicado(pub)}`, publicadoMal(pub) ? 'err' : 'ok'); render();
 };
 window.pagarServ = async function(lugar, n) {
   const ids = liqsServ(lugar, S_SERV.mes).filter(l => lugar === 'arena-mesa' || l.detalle?.semana === n).map(l => l.id);
@@ -8807,7 +8788,7 @@ function factsSinDrive() {
 // ── Cargas (un Excel por semana) y mesa de entrada (uno por mes): mismo mecanismo, cada uno a su carpeta del año.
 // Se suben solos al liquidar, con el nombre de siempre: "Liquidación Cargas - Semana 2 de Diciembre" y
 // "FACTURACIÓN y LIQUIDACIÓN MESA DE ENTRADA ARENA DICIEMBRE 2026".
-const DRIVE_CARP = [['carpetas', 'Orientadores', 'FC ORIENTADORES'], ['carpetasCargas', 'Cargas', 'Cargas'], ['carpetasMesa', 'Mesa de entrada', 'Mesa de entrada']];
+const DRIVE_CARP = [['carpetas', 'Facturación orientadores', 'FC ORIENTADORES'], ['carpetasLiq', 'Liquidación de quincenas', 'LIQUIDACIONES ORIENTADORES'], ['carpetasCargas', 'Cargas', 'Cargas'], ['carpetasMesa', 'Mesa de entrada', 'Mesa de entrada']];
 const DRIVE_SERV = { cargas: { cfg: 'carpetasCargas', nombre: 'Cargas', lugar: 'arena-cargas' }, mesa: { cfg: 'carpetasMesa', nombre: 'Mesa de entrada', lugar: 'arena-mesa' } };
 const servDriveKey = (tipo, n) => tipo === 'cargas' ? String(n) : 'mes';
 const servDriveDe = (tipo, periodo, n) => servData(tipo, periodo).drive?.[servDriveKey(tipo, n)] || null;
@@ -8839,7 +8820,7 @@ window.subirServDriveManual = async function(tipo, n) {
 // Botón de cada semana de cargas / del mes de mesa: acceso al archivo si ya está en Drive, o subirlo si está liquidado.
 function servDriveBtn(tipo, periodo, n, liquidada) {
   const dr = servDriveDe(tipo, periodo, n);
-  if (dr?.url) return `<a class="btn btn-sm" href="${esc2(dr.url)}" target="_blank" rel="noopener" title="En Drive: ${esc2(dr.carpeta || '')} / ${esc2((dr.archivo || '').replace(/\.xlsx$/, ''))}. Abrir"><i class="ti ti-brand-google-drive" style="color:var(--green)"></i></a>`;
+  if (dr?.url) return `<a class="btn btn-sm" href="${esc2(dr.url)}" target="_blank" rel="noopener" title="En Drive: ${esc2(dr.carpeta || '')} / ${esc2((dr.archivo || '').replace(/\.xlsx$/, ''))}. Abrir"><i class="ti ti-brand-google-drive" style="color:var(--green)"></i></a>${mailBtn(servMailDe(tipo, periodo, n), `enviarMailServ('${tipo}',${n})`)}`;
   return driveConectado() && liquidada && servDriveCarpeta(tipo, periodo) ? `<button class="btn btn-sm" title="Subir a Drive" onclick="subirServDriveManual('${tipo}',${n})"><i class="ti ti-cloud-upload"></i></button>` : '';
 }
 // Semanas de cargas y meses de mesa ya liquidados (del mes de conexión en adelante) que todavía no están en Drive.
@@ -8852,8 +8833,206 @@ function servSinDrive() {
   });
   return out;
 }
+// ── Liquidación de quincenas de orientadores: se sube al cerrar la quincena.
+// Las quincenas no tienen dónde anotar su archivo, así que la marca va a un registro aparte (fila 'drive-reg').
+function driveReg() { return (APP.tarArena || []).find(x => x.periodo === 'drive-reg')?.filas || {}; }
+async function driveRegSet(k, cambio) {
+  const reg = { periodo: 'drive-reg', filas: { ...driveReg(), [k]: { ...(driveReg()[k] || {}), ...cambio } }, updated_at: new Date().toISOString() };
+  const { error } = await sb.from('tarifario_arena').upsert(reg); if (error) return false;
+  const i = (APP.tarArena || []).findIndex(x => x.periodo === 'drive-reg'); if (i >= 0) APP.tarArena[i] = reg; else APP.tarArena.push(reg);
+  return true;
+}
+const quinPeriodo = q => String(q?.fecha_inicio || '').slice(0, 7);
+const quinCarpeta = q => (driveCfg().carpetasLiq || {})[quinPeriodo(q).slice(0, 4)] || '';
+async function subirQuincenaDrive(qId) {
+  const q = APP.quincenas.find(x => x.id === qId), per = quinPeriodo(q);
+  if (!/^\d{4}-\d{2}$/.test(per)) throw new Error('la quincena no tiene fecha de inicio');
+  if (!quinCarpeta(q)) throw new Error(`falta indicar la carpeta de Drive de Liquidación de quincenas ${per.slice(0, 4)}`);
+  if (typeof ExcelJS === 'undefined') throw new Error('no se pudo cargar el generador de Excel');
+  const x = quincenaExcel(qId); if (!x) throw new Error('la quincena no tiene liquidaciones');
+  const buf = await x.wb.xlsx.writeBuffer();
+  const j = await driveLlamar({ accion: 'subir', carpeta: quinCarpeta(q), mes: +per.slice(5, 7), archivo: x.archivo, marca: 'sbs-quincena:' + qId, base64: bufABase64(buf) });
+  const drive = { id: j.id, url: j.url, archivo: x.archivo, carpeta: j.carpeta, fecha: new Date().toISOString() };
+  await driveRegSet('q:' + qId, { drive });
+  return drive;
+}
+// Quincenas cerradas (del mes de conexión en adelante) que todavía no están en Drive.
+function quinSinDrive() {
+  const desde = driveCfg().desde || mesActual();
+  return (APP.quincenas || []).filter(q => q.cerrada && quinPeriodo(q) >= desde && quinCarpeta(q) && !driveReg()['q:' + q.id]?.drive?.id && APP.liquidaciones.some(l => l.quincena_id === q.id))
+    .map(q => ({ id: q.id, nombre: `Liquidación ${String(q.nombre).replace(/\bquincena\b/i, 'Quincena')} [Orientadores]` }));
+}
+
+// ── Avisos por mail a Administración. Salen desde la cuenta del usuario (los manda el mismo script de Google),
+// con el texto de siempre y el link al archivo de Drive. Los destinatarios y el saludo se guardan en la base, no acá.
+// Cargas, mesa de entrada y quincenas avisan solos la primera vez; el de facturación se manda a mano, por tanda.
+const mailCfg = () => ({ activo: true, para: [], cc: [], saludo: 'Hola, cómo andás.', firma: '', ...(driveCfg().mail || {}) });
+const mailListo = () => driveConectado() && mailCfg().para.length > 0;                       // se puede enviar
+const mailActivo = () => mailListo() && driveActivo() && mailCfg().activo !== false;         // se envía solo
+const aLink = (url, txt) => `<a href="${esc2(url)}">${esc2(txt)}</a>`;
+const sinXlsx = a => String(a || '').replace(/\.xlsx$/i, '');
+const listaY = xs => xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' y ' + xs[xs.length - 1];
+const mesMin = periodo => mesNombre(periodo).toLowerCase();
+const fechaCorta = iso => { const d = new Date(iso); return isNaN(d) ? '' : `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`; };
+function mailArmar({ asunto, parrafos }, m = mailCfg()) {
+  const ps = [esc2(m.saludo), ...parrafos, ...(m.firma ? [esc2(m.firma)] : [])].filter(Boolean);
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:small">${ps.map(x => `<p style="margin:0 0 14px">${x}</p>`).join('')}</div>`;
+  const texto = ps.map(x => x.replace(/<a href="([^"]+)">([^<]*)<\/a>/g, '$2\n$1').replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&')).join('\n\n');
+  return { asunto, html, texto, para: m.para || [], cc: m.cc || [] };
+}
+async function mailEnviar(aviso, { prueba = false, cfg } = {}) {
+  const x = mailArmar(aviso, cfg || mailCfg());
+  if (!prueba && !x.para.length) throw new Error('falta indicar a quién avisar');
+  try { return await driveLlamar({ accion: prueba ? 'mailPrueba' : 'mail', para: x.para, cc: x.cc, asunto: x.asunto, html: x.html, texto: x.texto }); }
+  catch (e) { throw new Error(/Accion desconocida/.test(e.message) ? 'el script de Google es la versión anterior: pegá el nuevo, ejecutá «configurar» y publicá una versión nueva' : e.message); }
+}
+function avisoCargas(periodo, n, dr) {
+  const w = semanasDelMes(periodo).find(x => x.n === n), rango = w ? (w.desde === w.hasta ? fd(w.desde).slice(0, 5) : w.rango) : '', mes = mesMin(periodo);
+  return { asunto: `Liquidación Stagehands - Semana ${rango}`, parrafos: [`Comparto la liquidación del personal de Cargas correspondiente a la semana ${n} de ${mes} (${rango}).`, aLink(dr.url, `Liquidación Cargas @ Semana ${n} de ${mes}`), 'Quedo a disposición, saludos.'] };
+}
+function avisoMesa(periodo, dr) {
+  const mes = mesMin(periodo), nombres = servData('mesa', periodo).personas.map(pid => { const p = persDe(pid); return p ? `${p.nombre} ${p.apellido}`.replace(/\s+/g, ' ').trim() : ''; }).filter(Boolean);
+  return { asunto: 'Facturación y liquidación – Mesa de Entrada | Movistar Arena', parrafos: [`Envío el detalle de la facturación y la liquidación correspondiente al servicio de Mesa de Entrada del mes de ${mes} en Movistar Arena.`,
+    `Tener en cuenta que están <strong>realizadas con los valores de ${mes}</strong>.`, ...(nombres.length ? [`<strong>- Mesa de Entrada (${esc2(listaY(nombres))})</strong>`] : []), aLink(dr.url, sinXlsx(dr.archivo)), 'Cualquier cosa, lo vemos. Abrazo.'] };
+}
+function avisoQuincena(q, dr) {
+  const mes = mesMin(quinPeriodo(q)), o = /^\s*1/.test(q.nombre) ? ['1°', 'primera'] : /^\s*2/.test(q.nombre) ? ['2°', 'segunda'] : null;
+  return { asunto: o ? `Liquidación – Orientadores – ${o[0]} quincena ${mes}` : `Liquidación – Orientadores – ${q.nombre}`,
+    parrafos: [`Envío la liquidación correspondiente al servicio de Orientadores de ${o ? `la ${o[1]} quincena de ${mes}` : esc2(q.nombre)}.`, aLink(dr.url, sinXlsx(dr.archivo)), 'Quedo atento ante cualquier consulta o comentario.', 'Saludos,'] };
+}
+function avisoFact(facs, carpetaUrl) {
+  const ds = facs.map(f => ({ f, d: factDestinoDrive(f), iso: showFechaISO(APP.eventos.find(e => e.id === f.evento_id) || {}) })).sort((a, b) => a.d.n - b.d.n);
+  const fechas = ds.map(x => x.iso).filter(Boolean).sort(), dm = iso => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`, a = dm(fechas[0]), b = dm(fechas[fechas.length - 1]);
+  return { asunto: `Facturación – Orientadores | ${a}${a !== b ? ` a ${b}` : ''}`, parrafos: [`Te comparto la carpeta con las planillas de facturación de Orientadores ${ds.length === 1 ? 'del siguiente show' : 'de los siguientes shows'}: ${listaY(ds.map(x => x.d.n))}.`,
+    aLink(carpetaUrl, `Facturación ${mesMin(ds[0].d.per)} | Orientadores`), 'Quedo a disposición, saludos.'] };
+}
+// Después de liquidar o cerrar: sube a Drive y, si es la primera vez, avisa. Devuelve cómo le fue a cada cosa.
+const servMailDe = (tipo, periodo, n) => servData(tipo, periodo).mail?.[servDriveKey(tipo, n)] || null;
+async function enviarAvisoServ(tipo, periodo, n) {
+  const dr = servDriveDe(tipo, periodo, n); if (!dr?.url) throw new Error('primero hay que subirlo a Drive');
+  await mailEnviar(tipo === 'cargas' ? avisoCargas(periodo, n, dr) : avisoMesa(periodo, dr));
+  const d = servData(tipo, periodo); d.mail = { ...(d.mail || {}), [servDriveKey(tipo, n)]: new Date().toISOString() };
+  await servGuardar(tipo, periodo, d);
+}
+async function enviarAvisoQuincena(qId) {
+  const q = APP.quincenas.find(x => x.id === qId), dr = driveReg()['q:' + qId]?.drive; if (!dr?.url) throw new Error('primero hay que subirlo a Drive');
+  await mailEnviar(avisoQuincena(q, dr));
+  await driveRegSet('q:' + qId, { mail: new Date().toISOString() });
+}
+async function publicarServ(tipo, periodo, n) {
+  const r = { dr: await subirServDriveAuto(tipo, periodo, n), mail: null };
+  if (r.dr?.ok && mailActivo()) {
+    if (servMailDe(tipo, periodo, n)) r.mail = { ok: false, ya: true };
+    else try { await enviarAvisoServ(tipo, periodo, n); r.mail = { ok: true }; } catch (e) { r.mail = { ok: false, error: e.message }; }
+  }
+  return r;
+}
+async function publicarQuincena(qId) {
+  const q = APP.quincenas.find(x => x.id === qId), r = { dr: null, mail: null };
+  if (!q || !driveActivo() || quinPeriodo(q) < (driveCfg().desde || '') || !quinCarpeta(q)) return r;
+  try { r.dr = { ok: true, ...(await subirQuincenaDrive(qId)) }; } catch (e) { r.dr = { ok: false, error: e.message }; return r; }
+  if (mailActivo()) {
+    if (driveReg()['q:' + qId]?.mail) r.mail = { ok: false, ya: true };
+    else try { await enviarAvisoQuincena(qId); r.mail = { ok: true }; } catch (e) { r.mail = { ok: false, error: e.message }; }
+  }
+  return r;
+}
+const textoPublicado = r => (r.dr ? (r.dr.ok ? ` Subida a Drive (${r.dr.carpeta}).` : ` No se pudo subir a Drive: ${r.dr.error}.`) : '')
+  + (r.mail ? (r.mail.ok ? ' Mail enviado.' : r.mail.ya ? ' El mail ya se había enviado: si hace falta, reenvialo con el botón.' : ` No se pudo enviar el mail: ${r.mail.error}.`) : '');
+const publicadoMal = r => !!((r.dr && !r.dr.ok) || (r.mail && !r.mail.ok && !r.mail.ya));
+// Texto para los carteles de confirmación: qué va a pasar solo al liquidar / cerrar.
+function notaPublicar(sube, yaAvisado) { return !sube ? '' : mailActivo() && !yaAvisado ? 'El Excel se sube a Drive y se envía el mail a Administración.' : 'El Excel se sube a Drive.'; }
+const subeServ = (tipo, periodo) => driveActivo() && periodo >= (driveCfg().desde || '') && !!servDriveCarpeta(tipo, periodo);
+const subeQuin = q => driveActivo() && quinPeriodo(q) >= (driveCfg().desde || '') && !!quinCarpeta(q);
+const mailBtn = (enviado, onclick) => mailListo() ? `<button class="btn btn-sm" title="${enviado ? `Mail enviado el ${fechaCorta(enviado)}. Tocá para reenviarlo` : 'Enviar el mail de aviso a Administración'}" onclick="${onclick}"><i class="ti ti-mail${enviado ? '-check' : ''}"${enviado ? ' style="color:var(--green)"' : ''}></i></button>` : '';
+function confirmarMail(aviso, ya) {
+  const m = mailCfg();
+  return confirm(`${ya ? `Este mail ya se envió el ${fechaCorta(ya)}. ¿Enviarlo de nuevo?` : '¿Enviar el mail?'}\n\nPara: ${m.para.join(', ')}${m.cc.length ? `\nCon copia: ${m.cc.join(', ')}` : ''}\nAsunto: ${aviso.asunto}`);
+}
+window.enviarMailServ = async function(tipo, n) {
+  const periodo = S_SERV.mes, dr = servDriveDe(tipo, periodo, n); if (!mailListo() || !dr) { modalDrive(); return; }
+  if (!confirmarMail(tipo === 'cargas' ? avisoCargas(periodo, n, dr) : avisoMesa(periodo, dr), servMailDe(tipo, periodo, n))) return;
+  loading(true);
+  try { await enviarAvisoServ(tipo, periodo, n); loading(false); toast('Mail enviado', 'ok'); } catch (e) { loading(false); toast('No se pudo enviar el mail: ' + e.message, 'err'); }
+  render();
+};
+window.enviarMailQuincena = async function(qId) {
+  const q = APP.quincenas.find(x => x.id === qId), reg = driveReg()['q:' + qId] || {}; if (!mailListo() || !reg.drive) { modalDrive(); return; }
+  if (!confirmarMail(avisoQuincena(q, reg.drive), reg.mail)) return;
+  loading(true);
+  try { await enviarAvisoQuincena(qId); loading(false); toast('Mail enviado', 'ok'); } catch (e) { loading(false); toast('No se pudo enviar el mail: ' + e.message, 'err'); }
+  render();
+};
+window.subirQuincenaDriveManual = async function(qId) {
+  if (!driveConectado()) { modalDrive(); return; }
+  loading(true);
+  try { const d = await subirQuincenaDrive(qId); loading(false); toast(`Subida a Drive: ${d.carpeta}`, 'ok'); render(); }
+  catch (e) { loading(false); toast('No se pudo subir a Drive: ' + e.message, 'err'); render(); if (/carpeta de Drive/.test(e.message)) modalDrive(); }
+};
+// Botones de una quincena cerrada: acceso al Excel en Drive (o subirlo) y el mail.
+function quincenaDriveBtns(q) {
+  if (!q.cerrada || !driveConectado() || !quinCarpeta(q)) return '';
+  const reg = driveReg()['q:' + q.id] || {};
+  return reg.drive?.url ? `<a class="btn btn-sm" href="${esc2(reg.drive.url)}" target="_blank" rel="noopener" title="En Drive: ${esc2(reg.drive.carpeta || '')} / ${esc2(sinXlsx(reg.drive.archivo))}. Abrir"><i class="ti ti-brand-google-drive" style="color:var(--green)"></i></a>${mailBtn(reg.mail, `enviarMailQuincena('${q.id}')`)}`
+    : `<button class="btn btn-sm" title="Subir a Drive" onclick="subirQuincenaDriveManual('${q.id}')"><i class="ti ti-cloud-upload"></i></button>`;
+}
+// Facturación: el aviso sale cuando el usuario lo decide, con las planillas subidas desde el último aviso.
+function factsSinAviso() {
+  const desde = driveCfg().desde || mesActual();
+  return (APP.facturaciones || []).filter(f => f.detalle?.drive?.id && !f.detalle.drive.mail && /^\d{4}-\d{2}$/.test(f.periodo || '') && f.periodo >= desde && !factDestinoDrive(f).error)
+    .sort((a, b) => a.periodo.localeCompare(b.periodo) || factDestinoDrive(a).n - factDestinoDrive(b).n);
+}
+window.modalAvisoFact = function(per) {
+  if (!mailListo()) { modalDrive(); return; }
+  const pend = factsSinAviso(), meses = [...new Set(pend.map(f => f.periodo))];
+  if (!pend.length) { toast('No hay planillas nuevas en Drive para avisar', ''); return; }
+  if (!meses.includes(per)) per = meses[0];
+  const m = mailCfg();
+  showModal(`<div class="modal" style="max-width:600px;max-height:92vh;overflow:auto">
+    <div class="modal-t"><i class="ti ti-mail-forward"></i> Avisar a Administración</div>
+    <div style="font-size:13px;color:var(--text2);margin-bottom:10px">Planillas de facturación subidas a Drive que todavía no avisaste. Elegí cuáles van en este mail.</div>
+    ${meses.length > 1 ? `<select onchange="modalAvisoFact(this.value)" style="margin-bottom:8px">${meses.map(x => `<option value="${x}" ${x === per ? 'selected' : ''}>${mesLabel(x)}</option>`).join('')}</select>` : ''}
+    <div style="border:1px solid var(--border);border-radius:10px;padding:6px 10px;max-height:190px;overflow:auto;font-size:13px">${pend.filter(f => f.periodo === per).map(f => `<label style="display:flex;gap:8px;align-items:center;padding:3px 0;cursor:pointer"><input type="checkbox" class="av-chk" value="${f.id}" checked onchange="avisoFactPrev()" style="width:auto">${esc2(sinXlsx(factDestinoDrive(f).archivo))}</label>`).join('')}</div>
+    <div style="font-size:12.5px;margin-top:10px;color:var(--text2)">Para: ${esc2(m.para.join(', '))}${m.cc.length ? `<br>Con copia: ${esc2(m.cc.join(', '))}` : ''}</div>
+    <div id="av-prev" style="white-space:pre-wrap;font-size:13px;background:var(--bg2);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-top:8px"></div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">Cancelar</button>
+      <button class="btn btn-primary" id="av-enviar" onclick="enviarAvisoFact()"><i class="ti ti-send"></i> Enviar mail</button></div></div>`);
+  avisoFactPrev();
+};
+const avisoFactSel = () => [...document.querySelectorAll('.av-chk:checked')].map(c => (APP.facturaciones || []).find(f => f.id === c.value)).filter(Boolean);
+window.avisoFactPrev = function() {
+  const sel = avisoFactSel(), box = document.getElementById('av-prev'), btn = document.getElementById('av-enviar'); if (!box) return;
+  if (btn) btn.disabled = !sel.length;
+  if (!sel.length) { box.textContent = 'Elegí al menos una planilla.'; return; }
+  const x = mailArmar(avisoFact(sel, 'https://drive.google.com/…'));
+  box.innerHTML = `<strong>${esc2(x.asunto)}</strong>\n\n${esc2(x.texto.replace('\nhttps://drive.google.com/…', ' (link a la carpeta del mes)'))}`;
+};
+window.enviarAvisoFact = async function() {
+  const sel = avisoFactSel(); if (!sel.length) return;
+  loading(true);
+  try {
+    const d0 = factDestinoDrive(sel[0]);
+    const j = await driveLlamar({ accion: 'probar', carpeta: d0.carpeta, mes: d0.mes });
+    if (!j.mesUrl) throw new Error(j.v ? 'no encuentro la carpeta del mes en Drive' : 'el script de Google es la versión anterior: pegá el nuevo, ejecutá «configurar» y publicá una versión nueva');
+    await mailEnviar(avisoFact(sel, j.mesUrl));
+    const iso = new Date().toISOString();
+    for (const f of sel) { const detalle = { ...f.detalle, drive: { ...f.detalle.drive, mail: iso } }; const { error } = await sb.from('facturaciones').update({ detalle }).eq('id', f.id); if (!error) f.detalle = detalle; }
+    loading(false); closeModal(); toast(`Mail enviado con ${sel.length} planilla${sel.length !== 1 ? 's' : ''}`, 'ok'); render();
+  } catch (e) { loading(false); toast('No se pudo enviar el mail: ' + e.message, 'err'); }
+};
+window.probarMailDrive = async function() {
+  const { cfg, error } = leerDriveForm(); if (error) { drMsg(esc2(error), 'err'); return; }
+  if (!cfg.url || !cfg.clave) { drMsg('Primero conectá Drive (URL y clave).', 'err'); return; }
+  drMsg('Enviando la prueba…');
+  try {
+    const hoy = mesActual();
+    const j = await driveLlamar({ accion: 'mailPrueba', ...(({ asunto, html, texto }) => ({ asunto, html, texto }))(mailArmar(avisoCargas(hoy, 1, { url: 'https://drive.google.com/' }), cfg.mail)) }, cfg);
+    drMsg(`Prueba enviada a ${esc2(j.a || 'tu casilla')}. Es el mail de Cargas de ejemplo, solo para vos.`, 'ok');
+  } catch (e) { drMsg('No se pudo enviar la prueba: ' + esc2(/Accion desconocida/.test(e.message) ? 'el script de Google es la versión anterior. Pegá el nuevo, ejecutá «configurar» y publicá una versión nueva' : e.message) + '.', 'err'); }
+};
+
 window.subirFactsPendientesDrive = async function() {
-  const tareas = [...factsSinDrive().map(f => ({ nombre: f.show, run: () => subirFactDrive(f.id) })), ...servSinDrive().map(x => ({ nombre: x.nombre, run: () => subirServDrive(x.tipo, x.periodo, x.n) }))];
+  const tareas = [...factsSinDrive().map(f => ({ nombre: f.show, run: () => subirFactDrive(f.id) })), ...servSinDrive().map(x => ({ nombre: x.nombre, run: () => subirServDrive(x.tipo, x.periodo, x.n) })), ...quinSinDrive().map(x => ({ nombre: x.nombre, run: () => subirQuincenaDrive(x.id) }))];
   if (!tareas.length) return;
   const box = document.getElementById('dr-pend'); let okN = 0; const fallas = [];
   for (const [i, t] of tareas.entries()) {
@@ -8866,12 +9045,12 @@ window.subirFactsPendientesDrive = async function() {
 window.modalDrive = function() {
   const c = driveCfg(), anioHoy = mesActual().slice(0, 4);
   const otros = [...new Set([...DRIVE_CARP.flatMap(([k]) => Object.keys(c[k] || {})), String(+anioHoy + 1)])].filter(a => a !== anioHoy).sort();
-  const campos = a => DRIVE_CARP.map(([k, nom, carp]) => `<label class="fl" style="margin-top:8px">${nom} ${a} <span style="font-weight:400">· link de la carpeta «${carp}${k === 'carpetas' ? ' ' + a : ''}» en Drive</span></label>
+  const campos = a => DRIVE_CARP.map(([k, nom, carp]) => `<label class="fl" style="margin-top:8px">${nom} ${a} <span style="font-weight:400">· link de la carpeta «${carp}${/^carpetas(Liq)?$/.test(k) ? ' ' + a : ''}» en Drive</span></label>
     <input class="dr-carp" data-k="${k}" data-nom="${nom}" data-anio="${a}" value="${esc2((c[k] || {})[a] ? 'https://drive.google.com/drive/folders/' + c[k][a] : '')}" placeholder="https://drive.google.com/drive/folders/…" autocomplete="off" spellcheck="false">`).join('');
-  const pendF = driveConectado() ? factsSinDrive() : [], pendS = driveConectado() ? servSinDrive() : [], nPend = pendF.length + pendS.length;
+  const pendF = driveConectado() ? factsSinDrive() : [], pendS = driveConectado() ? [...servSinDrive(), ...quinSinDrive()] : [], nPend = pendF.length + pendS.length, mc = mailCfg();
   showModal(`<div class="modal" style="max-width:600px;max-height:92vh;overflow:auto">
     <div class="modal-t"><i class="ti ti-brand-google-drive"></i> Excel en Google Drive</div>
-    <div style="font-size:13px;color:var(--text2);margin-bottom:12px">Los Excel se suben solos a la carpeta del mes con el nombre de siempre: la facturación de orientadores al guardarla, cargas al liquidar la semana y mesa de entrada al liquidar el mes. Si corregís y volvés a guardar o liquidar, reemplaza el archivo.</div>
+    <div style="font-size:13px;color:var(--text2);margin-bottom:12px">Los Excel se suben solos a la carpeta del mes con el nombre de siempre: la facturación de orientadores al guardarla, la liquidación de orientadores al cerrar la quincena, cargas al liquidar la semana y mesa de entrada al liquidar el mes. Si corregís y volvés a guardar o liquidar, reemplaza el archivo.</div>
     <div class="alert ${driveConectado() ? 'alert-ok' : 'alert-warn'}" style="margin-bottom:12px"><span>${driveConectado() ? (c.activo === false ? 'Conectado, pero la subida automática está en pausa.' : `Conectado. Se suben solos desde ${mesLabel(c.desde || mesActual()).toLowerCase()}.`) : 'Todavía no está conectado. Hace falta publicar una vez el script en tu cuenta de Google.'}</span></div>
     <details ${driveConectado() ? '' : 'open'} style="margin-bottom:12px;font-size:13px">
       <summary style="cursor:pointer;font-weight:600">Cómo se conecta (una sola vez)</summary>
@@ -8893,6 +9072,20 @@ window.modalDrive = function() {
       <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="dr-activo" style="width:auto" ${c.activo === false ? '' : 'checked'}> Subir solos</label>
       <label style="display:flex;gap:6px;align-items:center">desde <input type="month" id="dr-desde" value="${esc2(c.desde || mesActual())}" style="width:150px;padding:4px 8px"></label>
     </div>
+    <div style="border-top:1px solid var(--border);margin-top:14px;padding-top:12px">
+      <div style="font-weight:600;font-size:13.5px"><i class="ti ti-mail"></i> Aviso por mail a Administración</div>
+      <div style="font-size:12.5px;color:var(--text2);margin:4px 0 2px">Sale desde tu cuenta, con el texto de siempre y el link al archivo: cargas al liquidar la semana, mesa de entrada al liquidar el mes y orientadores al cerrar la quincena. El de facturación lo mandás vos desde Facturación, con «Avisar a Administración».</div>
+      <label class="fl" style="margin-top:8px">Para</label>
+      <input id="dr-para" value="${esc2(mc.para.join(', '))}" placeholder="casilla@show-bs.com" autocomplete="off" spellcheck="false">
+      <label class="fl" style="margin-top:8px">Con copia <span style="font-weight:400">· separadas por coma</span></label>
+      <input id="dr-cc" value="${esc2(mc.cc.join(', '))}" autocomplete="off" spellcheck="false">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px">
+        <div><label class="fl">Saludo</label><input id="dr-saludo" value="${esc2(mc.saludo)}" autocomplete="off"></div>
+        <div><label class="fl">Firma <span style="font-weight:400">· opcional</span></label><input id="dr-firma" value="${esc2(mc.firma)}" autocomplete="off"></div></div>
+      <div style="display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:10px;font-size:13px">
+        <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="dr-mail-activo" style="width:auto" ${mc.activo === false ? '' : 'checked'}> Enviar solos (si no, quedan los botones para mandarlos a mano)</label>
+        <button class="btn btn-sm" onclick="probarMailDrive()"><i class="ti ti-mail-check"></i> Mandarme uno de prueba</button></div>
+    </div>
     <div id="dr-res" style="font-size:12.5px;margin-top:10px;min-height:18px;line-height:1.5"></div>
     ${nPend ? `<div style="border-top:1px solid var(--border);margin-top:8px;padding-top:10px;font-size:13px">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><strong>${nPend} sin subir</strong>
@@ -8909,7 +9102,11 @@ function leerDriveForm() {
   if (url && !/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) return { error: 'La URL tiene que ser la de la aplicación web: empieza con https://script.google.com/macros/s/ y termina en /exec.' };
   if (cl && !m) return { error: 'Esa no es la clave. La clave son 64 letras y números y aparece en el registro del script al ejecutar «configurar». Lo que empieza con AKfy es el ID de la implementación.' };
   if (malos.length) return { error: `No reconozco el link de la carpeta de ${malos.join(' y ')}. Abrí la carpeta en Drive y copiá la dirección del navegador.` };
-  return { cfg: { ...c, url, clave: m ? m[0] : c.clave || '', ...carp, activo: !!document.getElementById('dr-activo')?.checked, desde: $v('dr-desde') || c.desde || mesActual() } };
+  const mails = id => $v(id).split(/[\s,;]+/).map(x => x.trim().toLowerCase()).filter(Boolean), para = mails('dr-para'), cc = mails('dr-cc');
+  const malM = [...para, ...cc].filter(x => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
+  if (malM.length) return { error: `No parece una casilla de mail: ${malM.join(', ')}.` };
+  const mail = { ...(c.mail || {}), para, cc, saludo: $v('dr-saludo'), firma: $v('dr-firma'), activo: !!document.getElementById('dr-mail-activo')?.checked };
+  return { cfg: { ...c, url, clave: m ? m[0] : c.clave || '', ...carp, activo: !!document.getElementById('dr-activo')?.checked, desde: $v('dr-desde') || c.desde || mesActual(), mail } };
 }
 const drMsg = (t, tipo) => { const b = document.getElementById('dr-res'); if (b) b.innerHTML = `<span style="color:var(--${tipo === 'err' ? 'red' : tipo === 'ok' ? 'green' : 'text2'})">${t}</span>`; };
 window.probarDrive = async function() {
@@ -10628,9 +10825,10 @@ function resetInactivityTimer() {
 </script>
 <script type="text/plain" id="drive-gs">
 /**
- * SBS Liquidaciones -> Google Drive
- * Recibe el Excel de cada facturacion del Arena y lo guarda en la carpeta del mes
- * ("11. DICIEMBRE") dentro de la carpeta del anio ("FC ORIENTADORES 2026").
+ * SBS Liquidaciones -> Google Drive y avisos por mail (version 2)
+ * Recibe cada Excel (facturacion, cargas, mesa de entrada, quincenas) y lo guarda en la carpeta
+ * del mes ("11. DICIEMBRE") dentro de la carpeta del anio. Tambien envia, desde tu cuenta, el mail
+ * de aviso a Administracion con el link al archivo.
  *
  * PUESTA EN MARCHA (una sola vez)
  *  1) Arriba, elegi la funcion "configurar" y toca "Ejecutar". Acepta los permisos.
@@ -10640,8 +10838,16 @@ function resetInactivityTimer() {
  *     Copia la URL de la aplicacion web (termina en /exec).
  *  3) En SBS Liquidaciones > Facturacion > Drive, pega la URL y la clave.
  *
+ * SI YA LO TENIAS PUBLICADO Y PEGASTE ESTA VERSION NUEVA
+ *  1) Ejecuta "configurar" otra vez: Google pide el permiso nuevo (enviar mails). La clave no cambia.
+ *  2) Implementar > Administrar implementaciones > lapiz > Version: "Nueva version" > Implementar.
+ *     La URL sigue siendo la misma.
+ *
  * Nadie puede usar la URL sin la clave. Para cambiarla, ejecuta "cambiarClave".
+ * Los mails solo pueden salir a casillas del dominio indicado en DOMINIO_MAIL.
  */
+var VERSION = 2;
+var DOMINIO_MAIL = 'show-bs.com';
 var MESES = ['ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO', 'JULIO', 'AGOSTO', 'SEPTIEMBRE', 'OCTUBRE', 'NOVIEMBRE', 'DICIEMBRE'];
 var TIPO_XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -10652,7 +10858,8 @@ function configurar() {
     clave = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
     p.setProperty('CLAVE', clave);
   }
-  DriveApp.getRootFolder();   // hace que Google pida el permiso de Drive
+  DriveApp.getRootFolder();            // hace que Google pida el permiso de Drive
+  MailApp.getRemainingDailyQuota();    // y el de enviar mails
   Logger.log('CLAVE: ' + clave);
 }
 
@@ -10676,6 +10883,8 @@ function doPost(e) {
     lock.waitLock(30000);
     if (d.accion === 'probar') return salida(probar(d));
     if (d.accion === 'subir') return salida(subir(d));
+    if (d.accion === 'mail') return salida(enviarMail(d));
+    if (d.accion === 'mailPrueba') return salida(mailPrueba(d));
     return salida({ ok: false, error: 'Accion desconocida' });
   } catch (err) {
     return salida({ ok: false, error: String((err && err.message) || err) });
@@ -10718,13 +10927,13 @@ function carpetaMes(raiz, mes, crear) {
 }
 
 function probar(d) {
-  var r = { ok: true };
+  var r = { ok: true, v: VERSION };
   if (d.carpeta) {
     var raiz = abrirCarpeta(d.carpeta), n = 0, it = raiz.getFolders();
     while (it.hasNext()) { it.next(); n++; }
     r.carpeta = raiz.getName();
     r.subcarpetas = n;
-    if (d.mes) { var c = carpetaMes(raiz, +d.mes, false); r.mes = c ? c.getName() : null; }
+    if (d.mes) { var c = carpetaMes(raiz, +d.mes, false); r.mes = c ? c.getName() : null; r.mesUrl = c ? c.getUrl() : null; }
   }
   return r;
 }
@@ -10743,7 +10952,35 @@ function subir(d) {
   if (d.marca) nuevo.setDescription(d.marca);
   var reemplazados = 0;
   viejos.forEach(function (f) { try { f.setTrashed(true); reemplazados++; } catch (x) {} });
-  return { ok: true, id: nuevo.getId(), url: nuevo.getUrl(), carpeta: carpeta.getName(), reemplazados: reemplazados };
+  return { ok: true, id: nuevo.getId(), url: nuevo.getUrl(), carpeta: carpeta.getName(), carpetaUrl: carpeta.getUrl(), reemplazados: reemplazados };
+}
+
+// ---- Avisos por mail (salen desde la cuenta que publico el script) ----
+function limpiarMails(lista) {
+  var re = new RegExp('^[a-z0-9._+-]+@' + DOMINIO_MAIL.replace(/\./g, '\\.') + '$');
+  return (lista || []).map(function (m) {
+    m = String(m || '').trim().toLowerCase();
+    if (!re.test(m)) throw new Error('Solo se puede avisar a casillas de ' + DOMINIO_MAIL + ' (' + m + ')');
+    return m;
+  });
+}
+
+function enviarMail(d) {
+  var para = limpiarMails(d.para), cc = limpiarMails(d.cc);
+  if (!para.length || !d.asunto || !d.html) throw new Error('Faltan datos del mail');
+  if (para.length + cc.length > 15) throw new Error('Demasiados destinatarios');
+  var op = { htmlBody: String(d.html) };
+  if (cc.length) op.cc = cc.join(',');
+  MailApp.sendEmail(para.join(','), String(d.asunto).slice(0, 200), String(d.texto || ''), op);
+  return { ok: true, enviados: para.length + cc.length };
+}
+
+// Manda el mismo mail solo a tu propia casilla, para ver como queda antes de activarlo.
+function mailPrueba(d) {
+  var yo = Session.getEffectiveUser().getEmail();
+  if (!yo || !d.asunto || !d.html) throw new Error('Faltan datos del mail');
+  MailApp.sendEmail(yo, '[PRUEBA] ' + String(d.asunto).slice(0, 190), String(d.texto || ''), { htmlBody: String(d.html) });
+  return { ok: true, enviados: 1, a: yo };
 }
 </script>
 </body>
