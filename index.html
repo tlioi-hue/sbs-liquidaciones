@@ -5692,6 +5692,7 @@ async function pgFacturacion(el, ac) {
         <input type="file" id="fact-file" accept="application/pdf" style="display:none" onchange="subirFacturaArena(this)">
         <div style="display:flex;gap:6px">
           <input type="file" id="paq-file" accept=".json,application/json" style="display:none" onchange="leerPaquete(this)">
+          <button class="btn" onclick="modalDrive()" title="${driveConectado() ? 'Los Excel se suben solos a Google Drive al guardar' : 'Conectar con Google Drive para que los Excel se suban solos'}"><i class="ti ti-brand-google-drive"${driveActivo() ? ' style="color:var(--green)"' : ''}></i> Drive${driveConectado() ? (() => { const n = factsSinDrive().length; return n ? ` <span class="badge bw" style="font-size:10px">${n} sin subir</span>` : ''; })() : ''}</button>
           <button class="btn" onclick="document.getElementById('paq-file').click()" title="Carga de una vez facturaciones, tarifario, cargas y mesa de entrada armados desde las planillas"><i class="ti ti-package-import"></i> Importar paquete de datos</button>
           <button class="btn btn-primary" onclick="document.getElementById('fact-file').click()"><i class="ti ti-upload"></i> Procesar nuevo pedido</button>
         </div>
@@ -5715,7 +5716,9 @@ async function pgFacturacion(el, ac) {
           ${arr.map(f => `<tr>
             <td><strong>${f.show}</strong> <span style="color:var(--text2);font-size:12px">· ${f.fecha || ''}</span>${f.presentes != null && f.presentes !== f.cant_staff ? ` <span class="badge bw" style="font-size:10px" title="pedido ${f.cant_staff} vs presentes ${f.presentes}">≠ presentes</span>` : ''}</td>
             <td style="text-align:right">${fmt(f.total)} <span style="color:var(--text2);font-size:11px">· con IVA ${fmt(f.total_iva)}</span></td>
-            <td style="text-align:right;width:110px;white-space:nowrap">
+            <td style="text-align:right;width:150px;white-space:nowrap">
+              ${f.detalle?.drive?.url ? `<a class="btn btn-sm" href="${esc2(f.detalle.drive.url)}" target="_blank" rel="noopener" title="En Drive: ${esc2(f.detalle.drive.carpeta || '')} / ${esc2((f.detalle.drive.archivo || '').replace(/\.xlsx$/, ''))}. Abrir"><i class="ti ti-brand-google-drive" style="color:var(--green)"></i></a>`
+                : (driveConectado() && f.evento_id ? `<button class="btn btn-sm" title="Subir a Drive" onclick="subirFactDriveManual('${f.id}')"><i class="ti ti-cloud-upload"></i></button>` : '')}
               <button class="btn btn-sm" title="Descargar Excel" onclick="descargarFacturacionGuardada('${f.id}')"><i class="ti ti-download"></i></button>
               <button class="btn btn-sm btn-danger" title="Borrar" onclick="borrarFacturacion('${f.id}')"><i class="ti ti-trash"></i></button>
             </td></tr>`).join('')}
@@ -8543,16 +8546,25 @@ function renderFacturaPreviewHTML(d) {
       filasHTML.push(subFacturaRow('Subtotal', T.cantReg, T.totReg));
     }
   });
+  // ¿Los valores del pedido son los del tarifario del mes del show? (pasa cuando el Arena manda un pedido armado el mes anterior)
+  const perShow = factResolverShow(d).periodo, DV = factDifValores(d, perShow);
+  const avisoVal = DV.dif.length ? `<div class="alert alert-warn" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+      <i class="ti ti-alert-triangle"></i>
+      <span style="flex:1;min-width:260px">${DV.dif.length} ${DV.dif.length !== 1 ? 'renglones tienen' : 'renglón tiene'} un valor distinto al del tarifario de <strong>${mesLabel(perShow).toLowerCase()}</strong>
+        (${esc2(DV.dif[0].it.recurso)}: ${fmt(DV.dif[0].it.valor || 0)} en el pedido, ${fmt(DV.dif[0].v)} en el tarifario). Con el tarifario, el total pasa de ${fmt(T.total)} a <strong>${fmt(T.total + DV.dif.reduce((a, x) => a + (x.v - (x.it.valor || 0)) * (x.it.cant || 0), 0))}</strong>.</span>
+      <button class="btn btn-sm btn-primary" onclick="factUsarValoresMes()"><i class="ti ti-refresh"></i> Usar los valores de ${mesLabel(perShow).split(' ')[0].toLowerCase()}</button></div>` : '';
   return `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:10px">
       <div><h2 style="margin:0">Facturación · ${d.show || 'Arena'}</h2>
         <div style="color:var(--text2);font-size:13px">${d.fecha || ''} · ${d.archivo || ''}</div></div>
-      <div style="display:flex;gap:8px">
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn" onclick="window._facturaDraft=null;render()"><i class="ti ti-x"></i> Descartar</button>
+        <button class="btn" onclick="factVariosShows()" title="El mismo pedido para varias fechas de la banda: guarda una facturación por show, cada una con los valores de su mes"><i class="ti ti-copy"></i> Usar para varios shows</button>
         <button class="btn btn-primary" onclick="guardarFacturacion()"><i class="ti ti-device-floppy"></i> Guardar</button>
         <button class="btn btn-success" onclick="descargarFacturaXLSX()"><i class="ti ti-file-spreadsheet"></i> Descargar Excel</button>
       </div>
     </div>
+    ${avisoVal}
     <div class="alert" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:var(--card);border:1px solid var(--border)">
       <div><span style="color:var(--text2);font-size:12px">Total staff pedido</span><div style="font-size:20px;font-weight:700">${T.cantTotal}</div></div>
       <div style="width:1px;height:34px;background:var(--border)"></div>
@@ -8592,6 +8604,268 @@ window.editFactura = function(zi, ii, campo, valor) {
   render();
 };
 
+// ── Valores de venta del tarifario del mes y un mismo pedido para varios shows ──
+// Renglones del pedido cuyo valor no es el de venta del tarifario mensual de ese período: [{ it, v }] (v = valor del tarifario).
+// Las horas extra (it.extra) no se tocan: no son puestos del tarifario.
+function factDifValores(d, periodo) {
+  const tm = /^\d{4}-\d{2}$/.test(periodo || '') ? getTarifaMes(periodo) : null, dif = [];
+  if (tm) (d.secciones || []).forEach(s => (s.items || []).forEach(it => { if (it.extra) return;
+    const v = tm.filas[catDeRecurso(it.recurso)]?.venta; if (v && v !== it.valor) dif.push({ it, v }); }));
+  return { tm, dif };
+}
+window.factUsarValoresMes = function() {
+  const d = window._facturaDraft; if (!d) return;
+  const per = factResolverShow(d).periodo, { dif } = factDifValores(d, per);
+  dif.forEach(x => { x.it.valor = x.v; });
+  toast(`Valores de ${mesLabel(per).toLowerCase()} aplicados a ${dif.length} ${dif.length !== 1 ? 'renglones' : 'renglón'}`, 'ok'); render();
+};
+// El mismo pedido para varias fechas: lista de shows del Arena para elegir
+window.factVariosShows = function() {
+  const d = window._facturaDraft; if (!d) return;
+  const base = baseNombre(d.show || ''), hoy = hoyISO();
+  const desde = new Date(Date.now() - 75 * 864e5).toISOString().slice(0, 10), hasta = new Date(Date.now() + 45 * 864e5).toISOString().slice(0, 10);
+  const evs = APP.eventos.filter(e => e.area === 'Movistar Arena').map(e => ({ e, f: showFechaISO(e) || '' }))
+    .filter(x => x.f && x.f >= desde && x.f <= hasta).sort((a, b) => b.f.localeCompare(a.f));
+  if (!evs.length) { toast('No hay shows del Arena cargados en estas fechas', 'err'); return; }
+  const filas = evs.map(({ e, f }) => { const tiene = (APP.facturaciones || []).some(x => x.evento_id === e.id), misma = base && baseNombre(e.nombre) === base;
+    const marcado = e.id === d.verShow || (misma && !tiene);
+    return `<label class="fv-fila" data-n="${esc2(normTxt(e.nombre))}" style="display:flex;align-items:center;gap:10px;padding:7px 4px;border-bottom:1px solid var(--border);cursor:pointer;font-size:13px">
+      <input type="checkbox" class="fv-chk" value="${e.id}" ${marcado ? 'checked' : ''} onchange="factVariosTotal()" style="width:auto">
+      <span style="width:52px;color:var(--text2)">${fd(f).slice(0, 5)}</span><span style="flex:1"><strong>${esc2(e.nombre)}</strong></span>
+      <span style="font-size:11.5px;color:${f > hoy ? 'var(--text2)' : 'inherit'}">${factPresentesShow(e.id) || 0} presentes</span>
+      ${tiene ? '<span class="badge bw" style="font-size:10px">ya tiene: se reemplaza</span>' : '<span class="badge bg" style="font-size:10px">sin facturación</span>'}</label>`; }).join('');
+  showModal(`<div class="modal" style="width:640px;max-width:96vw">
+    <div class="modal-t"><i class="ti ti-copy"></i> Usar este pedido para varios shows</div>
+    <div class="modal-s">Se guarda una facturación por cada show elegido, con el mismo pedido (${factTotales(d).cantTotal} puestos). Ya vienen marcadas las fechas de ${esc2(d.show || 'la banda')} que todavía no tienen facturación.</div>
+    <input placeholder="Buscar show…" style="width:100%;margin-bottom:6px" oninput="const t=normTxt(this.value);document.querySelectorAll('.fv-fila').forEach(r=>{r.style.display=!t||r.dataset.n.includes(t)?'flex':'none'})">
+    <div style="max-height:44vh;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:0 8px">${filas}</div>
+    <label style="display:flex;align-items:flex-start;gap:8px;margin-top:10px;font-size:13px;cursor:pointer"><input type="checkbox" id="fv-tar" checked onchange="factVariosTotal()" style="width:auto;margin-top:3px">
+      <span>Usar los valores de venta del tarifario del mes de cada show<br><span style="color:var(--text2);font-size:11.5px">Si lo destildás, van los valores del pedido tal cual.</span></span></label>
+    <div id="fv-tot" style="margin-top:10px;font-size:13px"></div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">Cancelar</button>
+      <button class="btn btn-primary" id="fv-ok" onclick="guardarFactVarios()"><i class="ti ti-device-floppy"></i> Guardar</button></div>
+  </div>`);
+  factVariosTotal();
+};
+// Pedido del borrador con los valores que le tocan a un show (los de su mes, o los del pedido tal cual)
+function factSeccionesPara(d, ev, usarTarifario) {
+  const secciones = JSON.parse(JSON.stringify(d.secciones)), per = String(showFechaISO(ev) || '').slice(0, 7);
+  let cambiados = 0, sinTar = false;
+  if (usarTarifario) { const r = factDifValores({ secciones }, per); if (!r.tm) sinTar = true; r.dif.forEach(x => { x.it.valor = x.v; cambiados++; }); }
+  return { secciones, per, cambiados, sinTar, T: factTotales({ secciones }) };
+}
+window.factVariosTotal = function() {
+  const d = window._facturaDraft, box = document.getElementById('fv-tot'); if (!d || !box) return;
+  const usar = document.getElementById('fv-tar')?.checked;
+  const sel = [...document.querySelectorAll('.fv-chk:checked')].map(c => APP.eventos.find(e => e.id === c.value)).filter(Boolean).sort(porFechaShow);
+  document.getElementById('fv-ok').disabled = !sel.length;
+  if (!sel.length) { box.innerHTML = '<span style="color:var(--text2)">Elegí al menos un show.</span>'; return; }
+  let tot = 0;
+  const lin = sel.map(ev => { const r = factSeccionesPara(d, ev, usar); tot += r.T.total;
+    return `<div style="display:flex;justify-content:space-between;gap:10px;padding:2px 0"><span>${fd(showFechaISO(ev)).slice(0, 5)} · ${esc2(ev.nombre)} <span style="color:var(--text2);font-size:11.5px">· ${usar ? (r.sinTar ? 'sin tarifario de ese mes: valores del pedido' : `valores de ${mesLabel(r.per).split(' ')[0].toLowerCase()}`) : 'valores del pedido'}</span></span><strong>${fmt(r.T.total)}</strong></div>`; }).join('');
+  box.innerHTML = `${lin}<div style="display:flex;justify-content:space-between;border-top:1px solid var(--border);margin-top:4px;padding-top:4px"><span>${sel.length} show${sel.length !== 1 ? 's' : ''} · sin IVA</span><strong>${fmt(tot)}</strong></div>`;
+};
+window.guardarFactVarios = async function() {
+  const d = window._facturaDraft; if (!d) return;
+  const usar = document.getElementById('fv-tar')?.checked;
+  const sel = [...document.querySelectorAll('.fv-chk:checked')].map(c => APP.eventos.find(e => e.id === c.value)).filter(Boolean).sort(porFechaShow);
+  if (!sel.length) return;
+  const reemplaza = sel.filter(ev => (APP.facturaciones || []).some(x => x.evento_id === ev.id));
+  if (reemplaza.length && !confirm(`${reemplaza.length} de los shows elegidos ya tiene${reemplaza.length !== 1 ? 'n' : ''} facturación (${reemplaza.map(e => e.nombre).join(', ')}).\n\n¿Reemplazarla${reemplaza.length !== 1 ? 's' : ''}?`)) return;
+  loading(true);
+  const hechos = [];
+  try {
+    for (const ev of sel) {
+      const r = factSeccionesPara(d, ev, usar), f = showFechaISO(ev);
+      const rec = { show: ev.nombre, fecha: fd(f), periodo: r.per || '—', evento_id: ev.id, quincena_id: ev.quincena_id || null,
+        cant_staff: r.T.cantTotal, presentes: factPresentesShow(ev.id), total: r.T.total, total_iva: r.T.iva,
+        detalle: { show: d.show, fecha: fd(f), secciones: r.secciones, verQ: ev.quincena_id || '', verShow: ev.id } };
+      const ex = (APP.facturaciones || []).find(x => x.evento_id === ev.id);
+      const q = ex ? sb.from('facturaciones').update(rec).eq('id', ex.id).select('id') : sb.from('facturaciones').insert(rec).select('id');
+      const { data, error } = await q; if (error) throw new Error(`${ev.nombre}: ${error.message}`);
+      hechos.push({ id: data?.[0]?.id || ex?.id, nombre: ev.nombre, fecha: fd(f), total: r.T.total });
+    }
+  } catch (e) { await fetchAll(); loading(false); toast('No se pudo guardar todo. ' + e.message + (hechos.length ? ` (se guardaron ${hechos.length})` : ''), 'err'); render(); return; }
+  await fetchAll(); window._facturaDraft = null; window._factVarias = hechos.map(h => h.id).filter(Boolean);
+  const dr = await subirFactsDriveAuto(window._factVarias), drDe = id => (dr || []).find(x => x.id === id);
+  loading(false); render();
+  showModal(`<div class="modal" style="max-width:520px">
+    <div class="modal-t"><i class="ti ti-circle-check" style="color:var(--green)"></i> ${hechos.length} facturación${hechos.length !== 1 ? 'es guardadas' : ' guardada'}</div>
+    <div style="font-size:13px;margin:8px 0">${hechos.map(h => { const x = drDe(h.id); return `<div style="padding:3px 0;border-bottom:1px dashed var(--border)"><div style="display:flex;justify-content:space-between;gap:10px"><span>${h.fecha.slice(0, 5)} · ${esc2(h.nombre)}</span><strong>${fmt(h.total)}</strong></div>${x ? `<div style="font-size:11.5px;color:var(--${x.ok ? 'green' : 'red'})">${x.ok ? `<i class="ti ti-brand-google-drive"></i> En Drive: ${esc2(x.carpeta)} / ${esc2(x.archivo.replace(/\.xlsx$/, ''))}` : 'No se pudo subir a Drive: ' + esc2(x.error)}</div>` : ''}</div>`; }).join('')}</div>
+    <div class="modal-f"><button class="btn" onclick="closeModal()">Cerrar</button>
+      <button class="btn btn-success" onclick="descargarFactVarias()"><i class="ti ti-file-spreadsheet"></i> Descargar los ${hechos.length} Excel</button></div></div>`);
+};
+window.descargarFactVarias = async function() {
+  for (const id of (window._factVarias || [])) { await descargarFacturacionGuardada(id); await new Promise(r => setTimeout(r, 500)); }
+};
+
+// ══════════════════════════════════════════════
+// FACTURACIÓN → GOOGLE DRIVE
+// Al guardar una facturación, su Excel se sube solo a la carpeta del mes en Drive ("11. DICIEMBRE") con el nombre
+// que ya se usaba a mano: "N. FC SHOW dd/mm - ORIENTADORES.xlsx", donde N es el orden del show dentro del mes.
+// La subida la hace un script de Google (Apps Script) del usuario. Su dirección y su clave se guardan en la base
+// (fila 'drive' de tarifario_arena, que solo se lee con la sesión iniciada), nunca en este archivo, que es público.
+// ══════════════════════════════════════════════
+const DRIVE_MESES = ['ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO', 'JULIO', 'AGOSTO', 'SEPTIEMBRE', 'OCTUBRE', 'NOVIEMBRE', 'DICIEMBRE'];
+function driveCfg() { return (APP.tarArena || []).find(x => x.periodo === 'drive')?.filas || {}; }
+const driveConectado = () => { const c = driveCfg(); return !!(c.url && c.clave); };
+const driveActivo = () => driveConectado() && driveCfg().activo !== false;
+const driveIdDeLink = t => { const x = String(t || '').trim(); const m = x.match(/\/folders\/([\w-]{15,})/) || x.match(/[?&]id=([\w-]{15,})/) || x.match(/^([\w-]{15,})$/); return m ? m[1] : ''; };
+async function driveLlamar(payload, cfg = driveCfg()) {
+  if (!cfg.url || !cfg.clave) throw new Error('falta conectar Drive');
+  const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 60000);
+  let r;
+  // Sin encabezados propios: viaja como texto plano y el navegador no hace la consulta previa que el script no sabe responder.
+  try { r = await fetch(cfg.url, { method: 'POST', body: JSON.stringify({ ...payload, clave: cfg.clave }), signal: ctl.signal }); }
+  catch (e) { throw new Error(e.name === 'AbortError' ? 'Drive no respondió a tiempo' : 'no se pudo conectar con el script de Drive'); }
+  finally { clearTimeout(tm); }
+  let j;
+  try { j = await r.json(); } catch { throw new Error('el script de Drive respondió algo inesperado (revisá que esté publicado con acceso "Cualquier usuario")'); }
+  if (!j.ok) throw new Error(j.error || 'Drive rechazó el pedido');
+  return j;
+}
+// Nombre del show como va en el archivo: en mayúsculas y sin el número de fecha cuando la banda tiene varias ("Omar Courtz 3" → "OMAR COURTZ").
+function factShowArchivo(ev) {
+  const nom = String(ev.nombre || '').replace(/\s+/g, ' ').trim();
+  const m = nom.match(/^(.*\S)\s+\d{1,2}$/);
+  if (m) { const b = baseNombre(nom); if (APP.eventos.some(e => e.id !== ev.id && e.area === 'Movistar Arena' && baseNombre(e.nombre) === b)) return m[1].toUpperCase(); }
+  return nom.toUpperCase();
+}
+// Dónde va el Excel de una facturación: carpeta del año, mes y nombre del archivo.
+function factDestinoDrive(f) {
+  const ev = f.evento_id && APP.eventos.find(e => e.id === f.evento_id);
+  if (!ev || ev.area !== 'Movistar Arena') return { error: 'no está vinculada a un show del Arena' };
+  const iso = showFechaISO(ev); if (!iso) return { error: 'el show no tiene fecha' };
+  const per = iso.slice(0, 7), anio = iso.slice(0, 4), mes = +iso.slice(5, 7);
+  const n = APP.eventos.filter(e => e.area === 'Movistar Arena' && showFechaISO(e).slice(0, 7) === per).sort(porFechaShow).findIndex(e => e.id === ev.id) + 1;
+  const base = { per, anio, mes, n, marca: 'sbs-fact:' + ev.id, archivo: `${n}. FC ${factShowArchivo(ev)} ${iso.slice(8, 10)}/${iso.slice(5, 7)} - ORIENTADORES.xlsx` };
+  const carpeta = (driveCfg().carpetas || {})[anio];
+  return carpeta ? { ...base, carpeta } : { ...base, error: `falta indicar la carpeta de Drive de ${anio}` };
+}
+function bufABase64(buf) { const b = new Uint8Array(buf); let t = ''; for (let i = 0; i < b.length; i += 0x8000) t += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(t); }
+async function subirFactDrive(id) {
+  const f = (APP.facturaciones || []).find(x => x.id === id); if (!f || !f.detalle) throw new Error('no se encontró la facturación');
+  const dst = factDestinoDrive(f); if (dst.error) throw new Error(dst.error);
+  if (typeof ExcelJS === 'undefined') throw new Error('no se pudo cargar el generador de Excel');
+  const { buf } = await factExcelBuffer(f.detalle);
+  const j = await driveLlamar({ accion: 'subir', carpeta: dst.carpeta, mes: dst.mes, archivo: dst.archivo, marca: dst.marca, base64: bufABase64(buf) });
+  const drive = { id: j.id, url: j.url, archivo: dst.archivo, carpeta: j.carpeta, fecha: new Date().toISOString() };
+  const detalle = { ...f.detalle, drive };
+  const { error } = await sb.from('facturaciones').update({ detalle }).eq('id', id);   // deja anotado dónde quedó
+  if (!error) f.detalle = detalle;
+  return drive;
+}
+// Después de guardar: sube cada una y devuelve cómo le fue. Si Drive falla, la facturación igual queda guardada.
+// Solo sube sola las del mes de conexión en adelante: lo anterior ya está en Drive, cargado a mano.
+async function subirFactsDriveAuto(ids) {
+  if (!driveActivo()) return null;
+  const desde = driveCfg().desde || '';
+  const res = [];
+  for (const id of ids.filter(Boolean)) {
+    const f = (APP.facturaciones || []).find(x => x.id === id);
+    if (!f || !/^\d{4}-\d{2}$/.test(f.periodo || '') || f.periodo < desde) continue;
+    try { res.push({ id, ok: true, ...(await subirFactDrive(id)) }); } catch (e) { res.push({ id, ok: false, error: e.message }); }
+  }
+  return res.length ? res : null;
+}
+window.subirFactDriveManual = async function(id) {
+  const f = (APP.facturaciones || []).find(x => x.id === id); if (!f) return;
+  if (!driveConectado()) { modalDrive(); return; }
+  const dst = factDestinoDrive(f);
+  if (dst.error) { toast('No se puede subir: ' + dst.error, 'err'); if (/carpeta/.test(dst.error)) modalDrive(); return; }
+  if (f.periodo < (driveCfg().desde || '') && !confirm(`Vas a subir "${dst.archivo}" a la carpeta de ${DRIVE_MESES[dst.mes - 1]}.\n\nSi ya hay un archivo con ese nombre, el anterior pasa a la papelera de Drive.\n\n¿Seguir?`)) return;
+  loading(true);
+  try { const d = await subirFactDrive(id); loading(false); toast(`Subida a Drive: ${d.carpeta}`, 'ok'); }
+  catch (e) { loading(false); toast('No se pudo subir a Drive: ' + e.message, 'err'); }
+  render();
+};
+// Facturaciones del mes de conexión en adelante que todavía no están en Drive.
+function factsSinDrive() {
+  const desde = driveCfg().desde || mesActual();
+  return (APP.facturaciones || []).filter(f => /^\d{4}-\d{2}$/.test(f.periodo || '') && f.periodo >= desde && !f.detalle?.drive?.id && f.evento_id && f.detalle)
+    .sort((a, b) => (a.periodo + (a.fecha || '').slice(0, 2)).localeCompare(b.periodo + (b.fecha || '').slice(0, 2)));
+}
+window.subirFactsPendientesDrive = async function() {
+  const pend = factsSinDrive(); if (!pend.length) return;
+  const box = document.getElementById('dr-pend'); let okN = 0; const fallas = [];
+  for (const [i, f] of pend.entries()) {
+    if (box) box.innerHTML = `<div class="spinner" style="display:inline-block;width:12px;height:12px;vertical-align:-2px;margin-right:6px"></div>Subiendo ${i + 1} de ${pend.length}: ${esc2(f.show)}…`;
+    try { await subirFactDrive(f.id); okN++; } catch (e) { fallas.push(`${f.show}: ${e.message}`); }
+  }
+  toast(fallas.length ? `Se subieron ${okN} de ${pend.length}. ${fallas[0]}` : `${okN} facturación${okN !== 1 ? 'es subidas' : ' subida'} a Drive`, fallas.length ? 'err' : 'ok');
+  render(); modalDrive();
+};
+window.modalDrive = function() {
+  const c = driveCfg(), anioHoy = +mesActual().slice(0, 4), anios = [...new Set([...Object.keys(c.carpetas || {}), String(anioHoy), String(anioHoy + 1)])].sort();
+  const pend = driveConectado() ? factsSinDrive() : [];
+  showModal(`<div class="modal" style="max-width:600px">
+    <div class="modal-t"><i class="ti ti-brand-google-drive"></i> Facturación en Google Drive</div>
+    <div style="font-size:13px;color:var(--text2);margin-bottom:12px">Al guardar una facturación, su Excel se sube solo a la carpeta del mes con el nombre de siempre (<em>4. FC OMAR COURTZ 04/12 - ORIENTADORES</em>). Si la corregís y volvés a guardar, reemplaza el archivo.</div>
+    <div class="alert ${driveConectado() ? 'alert-ok' : 'alert-warn'}" style="margin-bottom:12px"><span>${driveConectado() ? (c.activo === false ? 'Conectado, pero la subida automática está en pausa.' : `Conectado. Sube sola desde ${mesLabel(c.desde || mesActual()).toLowerCase()}.`) : 'Todavía no está conectado. Hace falta publicar una vez el script en tu cuenta de Google.'}</span></div>
+    <details ${driveConectado() ? '' : 'open'} style="margin-bottom:12px;font-size:13px">
+      <summary style="cursor:pointer;font-weight:600">Cómo se conecta (una sola vez)</summary>
+      <ol style="margin:8px 0 0 18px;padding:0;line-height:1.6">
+        <li>Entrá a <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">script.google.com</a> con tu cuenta de SBS y creá un proyecto nuevo.</li>
+        <li>Borrá lo que trae, pegá el script y guardá. <button class="btn btn-sm" onclick="copiarScriptDrive()"><i class="ti ti-copy"></i> Copiar script</button></li>
+        <li>Elegí la función <strong>configurar</strong>, tocá <strong>Ejecutar</strong> y aceptá los permisos. En el registro aparece la <strong>clave</strong>.</li>
+        <li><strong>Implementar → Nueva implementación → Aplicación web</strong>. Ejecutar como: <em>Yo</em>. Quién tiene acceso: <em>Cualquier usuario</em>. Copiá la URL.</li>
+        <li>Pegá acá abajo la URL, la clave y el link de la carpeta del año.</li>
+      </ol>
+    </details>
+    <label class="fl">URL de la aplicación web (termina en /exec)</label>
+    <input id="dr-url" value="${esc2(c.url || '')}" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" spellcheck="false">
+    <label class="fl" style="margin-top:8px">Clave</label>
+    <input id="dr-clave" value="" placeholder="${c.clave ? 'Guardada. Dejala vacía para no cambiarla.' : 'La que muestra el script al ejecutar «configurar»'}" autocomplete="off" spellcheck="false">
+    ${anios.map(a => `<label class="fl" style="margin-top:8px">Carpeta de ${a} en Drive (link de «FC ORIENTADORES ${a}»)</label>
+    <input class="dr-carp" data-anio="${a}" value="${esc2((c.carpetas || {})[a] ? 'https://drive.google.com/drive/folders/' + c.carpetas[a] : '')}" placeholder="https://drive.google.com/drive/folders/…" autocomplete="off" spellcheck="false">`).join('')}
+    <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-top:10px;font-size:13px">
+      <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="dr-activo" style="width:auto" ${c.activo === false ? '' : 'checked'}> Subir sola al guardar</label>
+      <label style="display:flex;gap:6px;align-items:center">desde <input type="month" id="dr-desde" value="${esc2(c.desde || mesActual())}" style="width:150px;padding:4px 8px"></label>
+    </div>
+    <div id="dr-res" style="font-size:12.5px;margin-top:10px;min-height:18px"></div>
+    ${pend.length ? `<div style="border-top:1px solid var(--border);margin-top:8px;padding-top:10px;font-size:13px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><strong>${pend.length} sin subir</strong>
+        <button class="btn btn-sm btn-success" onclick="subirFactsPendientesDrive()"><i class="ti ti-cloud-upload"></i> Subir ${pend.length === 1 ? 'la que falta' : `las ${pend.length} que faltan`}</button></div>
+      <div id="dr-pend" style="color:var(--text2);margin-top:6px;max-height:110px;overflow:auto">${pend.map(f => { const d = factDestinoDrive(f); return `<div>${esc2(d.archivo ? d.archivo.replace(/\.xlsx$/, '') : f.show + ' · ' + (f.fecha || ''))}${d.error ? ` <span style="color:var(--red)">· ${esc2(d.error)}</span>` : ''}</div>`; }).join('')}</div></div>` : ''}
+    <div class="modal-f"><button class="btn" onclick="closeModal()">Cerrar</button>
+      <button class="btn" onclick="probarDrive()"><i class="ti ti-plug-connected"></i> Probar conexión</button>
+      <button class="btn btn-primary" onclick="guardarDriveCfg()"><i class="ti ti-device-floppy"></i> Guardar</button></div></div>`);
+};
+function leerDriveForm() {
+  const c = driveCfg(), carpetas = {}, malos = [];
+  document.querySelectorAll('.dr-carp').forEach(i => { const v = i.value.trim(); if (!v) return; const id = driveIdDeLink(v); if (id) carpetas[i.dataset.anio] = id; else malos.push(i.dataset.anio); });
+  const url = $v('dr-url');
+  if (url && !/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) return { error: 'La URL tiene que ser la de la aplicación web: empieza con https://script.google.com/macros/s/ y termina en /exec.' };
+  if (malos.length) return { error: `No reconozco el link de la carpeta de ${malos.join(' y ')}. Abrí la carpeta en Drive y copiá la dirección del navegador.` };
+  return { cfg: { url, clave: $v('dr-clave') || c.clave || '', carpetas, activo: !!document.getElementById('dr-activo')?.checked, desde: $v('dr-desde') || c.desde || mesActual() } };
+}
+const drMsg = (t, tipo) => { const b = document.getElementById('dr-res'); if (b) b.innerHTML = `<span style="color:var(--${tipo === 'err' ? 'red' : tipo === 'ok' ? 'green' : 'text2'})">${t}</span>`; };
+window.probarDrive = async function() {
+  const { cfg, error } = leerDriveForm(); if (error) { drMsg(esc2(error), 'err'); return null; }
+  if (!cfg.url || !cfg.clave) { drMsg('Faltan la URL y la clave.', 'err'); return null; }
+  const hoy = mesActual(), anio = hoy.slice(0, 4);
+  drMsg('Probando…');
+  try {
+    const j = await driveLlamar({ accion: 'probar', carpeta: cfg.carpetas[anio] || '', mes: +hoy.slice(5, 7) }, cfg);
+    drMsg(j.carpeta ? `Conexión correcta. Carpeta de ${anio}: <strong>${esc2(j.carpeta)}</strong> (${j.subcarpetas} carpeta${j.subcarpetas !== 1 ? 's' : ''} adentro). ${j.mes ? `Este mes va a «${esc2(j.mes)}».` : `La carpeta de ${DRIVE_MESES[+hoy.slice(5, 7) - 1]} se crea con la primera subida.`}` : `Conexión correcta. Falta el link de la carpeta de ${anio}.`, j.carpeta ? 'ok' : 'err');
+    return j.carpeta ? cfg : null;
+  } catch (e) { drMsg('No funcionó: ' + esc2(e.message) + '.', 'err'); return null; }
+};
+window.guardarDriveCfg = async function() {
+  const { cfg, error } = leerDriveForm(); if (error) { drMsg(esc2(error), 'err'); return; }
+  if (cfg.url && !cfg.clave) { drMsg('Falta la clave.', 'err'); return; }
+  const reg = { periodo: 'drive', filas: cfg, updated_at: new Date().toISOString() };
+  const { error: e2 } = await sb.from('tarifario_arena').upsert(reg);
+  if (e2) { drMsg('No se pudo guardar: ' + esc2(e2.message), 'err'); return; }
+  const i = (APP.tarArena || []).findIndex(x => x.periodo === 'drive'); if (i >= 0) APP.tarArena[i] = reg; else APP.tarArena.push(reg);
+  toast(cfg.url ? 'Conexión con Drive guardada' : 'Drive desconectado', 'ok'); render(); modalDrive();
+};
+window.copiarScriptDrive = async function() {
+  const t = document.getElementById('drive-gs')?.textContent.trim() || '';
+  try { await navigator.clipboard.writeText(t); toast('Script copiado: pegalo en script.google.com', 'ok'); }
+  catch { const a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select(); document.execCommand('copy'); a.remove(); toast('Script copiado', 'ok'); }
+};
+
 // Resuelve nombre/fecha/ISO del show a partir del selector (Arena) o del PDF.
 function factResolverShow(d) {
   let tShow = d.show || 'Arena', tFecha = d.fecha || '', fechaISO = null;
@@ -8624,16 +8898,23 @@ window.guardarFacturacion = async function() {
     ? APP.facturaciones.find(f => f.evento_id === d.verShow)
     : APP.facturaciones.find(f => f.show === tShow && f.fecha === tFecha);
   loading(true);
+  let idGuardada = existente?.id;
   try {
     if (existente) {
       if (!confirm(`Ya hay una facturación guardada para ${tShow}${tFecha ? ' · ' + tFecha : ''}. ¿Reemplazarla?`)) { loading(false); return; }
       const { error } = await sb.from('facturaciones').update(rec).eq('id', existente.id); if (error) throw error;
     } else {
-      const { error } = await sb.from('facturaciones').insert(rec); if (error) throw error;
+      const { data, error } = await sb.from('facturaciones').insert(rec).select('id'); if (error) throw error;
+      idGuardada = data?.[0]?.id;
     }
     await fetchAll();
     window._facturaDraft = null;
-    loading(false); toast('Facturación guardada', 'ok'); render();
+    const dr = idGuardada ? await subirFactsDriveAuto([idGuardada]) : null;
+    loading(false);
+    if (!dr) toast('Facturación guardada', 'ok');
+    else if (dr[0].ok) toast(`Facturación guardada y subida a Drive (${dr[0].carpeta})`, 'ok');
+    else toast('Facturación guardada. No se pudo subir a Drive: ' + dr[0].error, 'err');
+    render();
   } catch (e) { loading(false); toast('No se pudo guardar: ' + e.message, 'err'); }
 };
 
@@ -8662,11 +8943,9 @@ window.borrarFacturacion = async function(id) {
   await fetchAll(); toast('Facturación borrada', 'ok'); render();
 };
 
-window.descargarFacturaXLSX = async function() {
-  const d = window._facturaDraft; if (!d) return;
-  if (typeof ExcelJS === 'undefined') { toast('No se pudo cargar el generador de Excel. Reintentá.', 'err'); return; }
-  loading(true);
-  try {
+// Arma el Excel de una facturación y devuelve sus bytes: es el mismo archivo para descargar y para subir a Drive.
+async function factExcelBuffer(d) {
+  {
     const T = factTotales(d);
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('Facturación');
@@ -8757,6 +9036,15 @@ window.descargarFacturaXLSX = async function() {
     put(r, 6, { formula: `ROUND(E${r}*${FACT_IVA},2)`, result: Math.round(T.total * FACT_IVA * 100) / 100 }, { bold: true, fill: VERDE_SUB, fmt: MON2 });
 
     const buf = await wb.xlsx.writeBuffer();
+    return { buf, tShow, tFecha };
+  }
+}
+window.descargarFacturaXLSX = async function() {
+  const d = window._facturaDraft; if (!d) return;
+  if (typeof ExcelJS === 'undefined') { toast('No se pudo cargar el generador de Excel. Reintentá.', 'err'); return; }
+  loading(true);
+  try {
+    const { buf, tShow, tFecha } = await factExcelBuffer(d);
     const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -10260,6 +10548,126 @@ function resetInactivityTimer() {
 ['click','keydown','mousemove','touchstart','scroll'].forEach(ev => {
   document.addEventListener(ev, resetInactivityTimer, { passive: true });
 });
+</script>
+<script type="text/plain" id="drive-gs">
+/**
+ * SBS Liquidaciones -> Google Drive
+ * Recibe el Excel de cada facturacion del Arena y lo guarda en la carpeta del mes
+ * ("11. DICIEMBRE") dentro de la carpeta del anio ("FC ORIENTADORES 2026").
+ *
+ * PUESTA EN MARCHA (una sola vez)
+ *  1) Arriba, elegi la funcion "configurar" y toca "Ejecutar". Acepta los permisos.
+ *     Abajo, en el registro de ejecucion, aparece la CLAVE: copiala.
+ *  2) Implementar > Nueva implementacion > tipo "Aplicacion web".
+ *     Ejecutar como: Yo.   Quien tiene acceso: Cualquier usuario.
+ *     Copia la URL de la aplicacion web (termina en /exec).
+ *  3) En SBS Liquidaciones > Facturacion > Drive, pega la URL y la clave.
+ *
+ * Nadie puede usar la URL sin la clave. Para cambiarla, ejecuta "cambiarClave".
+ */
+var MESES = ['ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO', 'JULIO', 'AGOSTO', 'SEPTIEMBRE', 'OCTUBRE', 'NOVIEMBRE', 'DICIEMBRE'];
+var TIPO_XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+function configurar() {
+  var p = PropertiesService.getScriptProperties();
+  var clave = p.getProperty('CLAVE');
+  if (!clave) {
+    clave = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+    p.setProperty('CLAVE', clave);
+  }
+  DriveApp.getRootFolder();   // hace que Google pida el permiso de Drive
+  Logger.log('CLAVE: ' + clave);
+}
+
+function cambiarClave() {
+  PropertiesService.getScriptProperties().deleteProperty('CLAVE');
+  configurar();
+}
+
+function doGet() {
+  return salida({ ok: true, servicio: 'SBS Liquidaciones - Drive' });
+}
+
+function doPost(e) {
+  var d;
+  try { d = JSON.parse(e.postData.contents); } catch (err) { return salida({ ok: false, error: 'Pedido invalido' }); }
+  var clave = PropertiesService.getScriptProperties().getProperty('CLAVE');
+  if (!clave) return salida({ ok: false, error: 'Falta ejecutar "configurar" en el script' });
+  if (d.clave !== clave) return salida({ ok: false, error: 'Clave incorrecta' });
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(30000);
+    if (d.accion === 'probar') return salida(probar(d));
+    if (d.accion === 'subir') return salida(subir(d));
+    return salida({ ok: false, error: 'Accion desconocida' });
+  } catch (err) {
+    return salida({ ok: false, error: String((err && err.message) || err) });
+  } finally {
+    try { lock.releaseLock(); } catch (x) {}
+  }
+}
+
+function salida(o) {
+  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function norm(s) {
+  return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
+}
+
+function sinExt(s) {
+  return norm(String(s || '').replace(/\.xlsx$/i, ''));
+}
+
+function abrirCarpeta(id) {
+  try { return DriveApp.getFolderById(id); }
+  catch (err) { throw new Error('No se pudo abrir la carpeta de Drive indicada (revisa el link y que tengas acceso)'); }
+}
+
+// Carpeta del mes dentro de la del anio. Reconoce "11. DICIEMBRE", "DICIEMBRE", "11 - Diciembre"...
+// Si no existe y crear = true, la crea siguiendo la numeracion de las que ya hay.
+function carpetaMes(raiz, mes, crear) {
+  var nombre = MESES[mes - 1], alt = mes === 9 ? 'SETIEMBRE' : nombre;
+  var re = new RegExp('(^|[^A-Z])(' + nombre + '|' + alt + ')([^A-Z]|$)');
+  var it = raiz.getFolders(), max = 0, hallada = null;
+  while (it.hasNext()) {
+    var c = it.next(), n = norm(c.getName());
+    var m = n.match(/^(\d+)\s*[.)\-]/);
+    if (m) max = Math.max(max, +m[1]);
+    if (!hallada && re.test(n)) hallada = c;
+  }
+  if (hallada || !crear) return hallada;
+  return raiz.createFolder((max + 1) + '. ' + nombre);
+}
+
+function probar(d) {
+  var r = { ok: true };
+  if (d.carpeta) {
+    var raiz = abrirCarpeta(d.carpeta), n = 0, it = raiz.getFolders();
+    while (it.hasNext()) { it.next(); n++; }
+    r.carpeta = raiz.getName();
+    r.subcarpetas = n;
+    if (d.mes) { var c = carpetaMes(raiz, +d.mes, false); r.mes = c ? c.getName() : null; }
+  }
+  return r;
+}
+
+// Guarda el Excel. Si ya habia uno de ese show (misma marca o mismo nombre), el anterior va a la papelera.
+function subir(d) {
+  var mes = +d.mes;
+  if (!d.carpeta || !d.archivo || !d.base64 || !(mes >= 1 && mes <= 12)) throw new Error('Faltan datos');
+  var carpeta = carpetaMes(abrirCarpeta(d.carpeta), mes, true);
+  var viejos = [], it = carpeta.getFiles(), base = sinExt(d.archivo);
+  while (it.hasNext()) {
+    var f = it.next();
+    if ((d.marca && f.getDescription() === d.marca) || sinExt(f.getName()) === base) viejos.push(f);
+  }
+  var nuevo = carpeta.createFile(Utilities.newBlob(Utilities.base64Decode(d.base64), TIPO_XLSX, d.archivo));
+  if (d.marca) nuevo.setDescription(d.marca);
+  var reemplazados = 0;
+  viejos.forEach(function (f) { try { f.setTrashed(true); reemplazados++; } catch (x) {} });
+  return { ok: true, id: nuevo.getId(), url: nuevo.getUrl(), carpeta: carpeta.getName(), reemplazados: reemplazados };
+}
 </script>
 </body>
 </html>
