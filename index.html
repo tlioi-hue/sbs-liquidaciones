@@ -5692,7 +5692,7 @@ async function pgFacturacion(el, ac) {
         <input type="file" id="fact-file" accept="application/pdf" style="display:none" onchange="subirFacturaArena(this)">
         <div style="display:flex;gap:6px">
           <input type="file" id="paq-file" accept=".json,application/json" style="display:none" onchange="leerPaquete(this)">
-          <button class="btn" onclick="modalDrive()" title="${driveConectado() ? 'Los Excel se suben solos a Google Drive al guardar' : 'Conectar con Google Drive para que los Excel se suban solos'}"><i class="ti ti-brand-google-drive"${driveActivo() ? ' style="color:var(--green)"' : ''}></i> Drive${driveConectado() ? (() => { const n = factsSinDrive().length; return n ? ` <span class="badge bw" style="font-size:10px">${n} sin subir</span>` : ''; })() : ''}</button>
+          <button class="btn" onclick="modalDrive()" title="${driveConectado() ? 'Los Excel se suben solos a Google Drive al guardar' : 'Conectar con Google Drive para que los Excel se suban solos'}"><i class="ti ti-brand-google-drive"${driveActivo() ? ' style="color:var(--green)"' : ''}></i> Drive${driveConectado() ? (() => { const n = factsSinDrive().length + servSinDrive().length; return n ? ` <span class="badge bw" style="font-size:10px">${n} sin subir</span>` : ''; })() : ''}</button>
           <button class="btn" onclick="document.getElementById('paq-file').click()" title="Carga de una vez facturaciones, tarifario, cargas y mesa de entrada armados desde las planillas"><i class="ti ti-package-import"></i> Importar paquete de datos</button>
           <button class="btn btn-primary" onclick="document.getElementById('fact-file').click()"><i class="ti ti-upload"></i> Procesar nuevo pedido</button>
         </div>
@@ -7182,6 +7182,7 @@ async function pgServicios(el, ac) {
         ${!hist && tipo === 'cargas' ? `<button class="btn btn-primary" onclick="elegirShowCargas()"><i class="ti ti-calendar-check"></i> Cargar presentes</button>` : ''}
         ${!hist && tipo === 'mesa' ? `<button class="btn btn-primary" onclick="marcarHabiles()" title="Marca de lunes a viernes; después marcás las ausencias tocando el día"><i class="ti ti-calendar-check"></i> Lunes a viernes</button>` : ''}
         <button class="btn" onclick="agregarPersServ('${tipo}')" title="Agregar persona"><i class="ti ti-user-plus"></i></button>
+        ${hist ? '' : `<button class="btn" onclick="modalDrive()" title="${driveConectado() ? 'Los Excel se suben solos a Google Drive al liquidar' : 'Conectar con Google Drive para que los Excel se suban solos'}"><i class="ti ti-brand-google-drive"${driveActivo() && servDriveCarpeta(tipo, periodo) ? ' style="color:var(--green)"' : ''}></i></button>`}
         ${hist ? `<button class="btn" onclick="importarServ('${tipo}')" title="Importar desde la planilla"><i class="ti ti-clipboard"></i></button>` : ''}
         ${d.personas.length ? `<button class="btn" onclick="${tipo === 'cargas' ? 'excelCargas(0)' : 'excelMesa()'}" title="${tipo === 'cargas' ? 'Excel de liquidación del mes' : 'Excel de facturación y liquidación'}"><i class="ti ti-file-spreadsheet"></i> Excel</button>` : ''}
       </div></div>`;
@@ -7270,7 +7271,7 @@ function htmlCargas() {
       <div class="sc-f"><span class="badge ${est[1]}">${est[0]}</span>
         ${!hist && !L.length ? `<button class="btn btn-sm btn-primary" onclick="liquidarSemanaCargas(${w.n})">Liquidar</button>` : ''}
         ${!hist && L.length && !pag ? `<button class="btn btn-sm" onclick="deshacerServ('arena-cargas',${w.n})" title="Deshacer la liquidación"><i class="ti ti-arrow-back-up"></i></button>` : ''}
-        <button class="btn btn-sm" onclick="excelCargas(${w.n})" title="Excel de la semana"><i class="ti ti-file-spreadsheet"></i></button></div></div>`; }).join('');
+        <button class="btn btn-sm" onclick="excelCargas(${w.n})" title="Excel de la semana"><i class="ti ti-file-spreadsheet"></i></button>${hist ? '' : servDriveBtn('cargas', periodo, w.n, L.length > 0)}</div></div>`; }).join('');
   // Resumen mensual por persona: días por semana, días del mes y lo liquidado (más lo que falta liquidar, estimado al sueldo del tarifario)
   const semConDatos = sem.filter(w => jornW(w) || semLiq(w.n).length);
   const resumenFilas = d.personas.map(pid => { const p = persDe(pid), fs = d.pres[pid] || [];
@@ -7311,7 +7312,7 @@ function htmlMesa() {
   if (!d.personas.length) return grillaVacia('mesa', periodo);
   const estado = hist ? ['Fuera de la plataforma', 'ok'] : liq ? ['Liquidada', 'ok'] : ['Sin liquidar', 'warn'];
   const acciones = hist ? 'con la planilla' : !liq ? `<button class="btn btn-sm btn-primary" style="margin-top:4px" onclick="liquidarMesa()">Liquidar el mes</button>`
-    : !pag ? `<button class="btn btn-sm" style="margin-top:4px" onclick="deshacerServ('arena-mesa',0)" title="Deshacer la liquidación"><i class="ti ti-arrow-back-up"></i> Deshacer</button>` : '';
+    : (!pag ? `<button class="btn btn-sm" style="margin-top:4px" onclick="deshacerServ('arena-mesa',0)" title="Deshacer la liquidación"><i class="ti ti-arrow-back-up"></i> Deshacer</button>` : '') + ` <span style="display:inline-block;margin-top:4px">${servDriveBtn('mesa', periodo, 0, true)}</span>`;
   const kpis = `<div class="sv-kpis">
     ${svKpi('Días trabajados', `${dias.join(' / ') || '0'} <span style="font-size:13px;font-weight:500;color:var(--text2)">de ${habilesDe(periodo).length} hábiles</span>`, `${feriadosDe(periodo).size ? `${[...feriadosDe(periodo)].filter(f => { const w = dowDe(f); return w >= 1 && w <= 5; }).length} feriado${[...feriadosDe(periodo)].length !== 1 ? 's' : ''} en día de semana · ` : ''}${nAus ? `<span style="color:#a11d21;font-weight:600">${nAus} ausencia${nAus !== 1 ? 's' : ''}</span> · ` : ''}se paga y factura el mensual completo`)}
     ${svKpi('Facturación al Arena', venta ? fmt(venta) : '—', venta ? `con IVA ${fmt(Math.round(venta * 121) / 100)} · ${origenValor('MESA DE ENTRADA', periodo, 'venta')}` : origenValor('MESA DE ENTRADA', periodo, 'venta'))}
@@ -7639,7 +7640,9 @@ window.liquidarSemanaCargas = async function(n) {
   const { error } = await sb.from('liquidaciones').insert(rows);
   loading(false);
   if (error) { toast('No se pudo liquidar: ' + error.message, 'err'); return; }
-  await fetchAll(); toast(`${w.label} liquidada`, 'ok'); render();
+  await fetchAll();
+  loading(true); const dr = await subirServDriveAuto('cargas', periodo, n); loading(false);
+  toast(!dr ? `${w.label} liquidada` : dr.ok ? `${w.label} liquidada y subida a Drive (${dr.carpeta})` : `${w.label} liquidada. No se pudo subir a Drive: ${dr.error}`, dr && !dr.ok ? 'err' : 'ok'); render();
 };
 window.liquidarMesa = async function() {
   const periodo = S_SERV.mes, d = servData('mesa', periodo), t = valoresMesa(periodo);
@@ -7653,7 +7656,9 @@ window.liquidarMesa = async function() {
   const { error } = await sb.from('liquidaciones').insert(rows);
   loading(false);
   if (error) { toast('No se pudo liquidar: ' + error.message, 'err'); return; }
-  await fetchAll(); toast('Mesa de entrada liquidada', 'ok'); render();
+  await fetchAll();
+  loading(true); const dr = await subirServDriveAuto('mesa', periodo, 0); loading(false);
+  toast(!dr ? 'Mesa de entrada liquidada' : dr.ok ? `Mesa de entrada liquidada y subida a Drive (${dr.carpeta})` : `Mesa de entrada liquidada. No se pudo subir a Drive: ${dr.error}`, dr && !dr.ok ? 'err' : 'ok'); render();
 };
 window.pagarServ = async function(lugar, n) {
   const ids = liqsServ(lugar, S_SERV.mes).filter(l => lugar === 'arena-mesa' || l.detalle?.semana === n).map(l => l.id);
@@ -7668,7 +7673,10 @@ window.deshacerServ = async function(lugar, n) {
   if (!L.length || !confirm('¿Deshacer la liquidación? Los días vuelven a quedar editables.')) return;
   loading(true);
   for (const l of L) await sb.from('liquidaciones').delete().eq('id', l.id);
-  loading(false); await fetchAll(); toast('Liquidación deshecha', 'ok'); render();
+  await fetchAll();
+  const tipoS = lugar === 'arena-mesa' ? 'mesa' : 'cargas', dS = servData(tipoS, S_SERV.mes), kS = servDriveKey(tipoS, n);
+  if (dS.drive?.[kS]) { const { [kS]: _q, ...resto } = dS.drive; dS.drive = resto; await servGuardar(tipoS, S_SERV.mes, dS); }   // el Excel de Drive quedó viejo: se reemplaza al volver a liquidar
+  loading(false); toast('Liquidación deshecha', 'ok'); render();
 };
 
 // ── Exportables ──
@@ -7757,9 +7765,8 @@ const nomXL = p => normExport(p ? `${p.apellido || ''} ${p.nombre || ''}`.trim()
 const mesNombre = periodo => mesLabel(periodo).split(' ')[0];
 
 // Cargas: una hoja por semana, "Liquidación Semana N", solo quienes trabajaron esa semana, total al pie (columna H)
-window.excelCargas = async function(n) {
-  if (typeof ExcelJS === 'undefined') { toast('No se pudo cargar el generador de Excel. Reintentá.', 'err'); return; }
-  const periodo = S_SERV.mes, d = servData('cargas', periodo), sueldoMes = sueldoCargas(periodo);
+function cargasExcel(periodo, n) {   // n = semana; 0 = todo el mes. Devuelve { wb, archivo } o null si no hay jornadas
+  const d = servData('cargas', periodo), sueldoMes = sueldoCargas(periodo);
   const sem = semanasDelMes(periodo).filter(w => !n || w.n === n);
   const wb = new ExcelJS.Workbook(); let hojas = 0;
   sem.forEach(w => {
@@ -7774,17 +7781,22 @@ window.excelCargas = async function(n) {
     xlFila(ws, ['', '', '', '', '', '', '', filas.reduce((a, f) => a + f[7], 0)], { formatos: { 8: '"$"#,##0' } });
     hojas++;
   });
-  if (!hojas) { toast('No hay jornadas para exportar', 'err'); return; }
-  await xlDescargar(wb, n ? `Liquidación Cargas - ${sem[0].label} de ${mesNombre(periodo)}.xlsx` : `Liquidación Cargas - ${mesNombre(periodo)} ${periodo.slice(0, 4)}.xlsx`);
+  if (!hojas) return null;
+  return { wb, archivo: n ? `Liquidación Cargas - ${sem[0].label} de ${mesNombre(periodo)}.xlsx` : `Liquidación Cargas - ${mesNombre(periodo)} ${periodo.slice(0, 4)}.xlsx` };
+}
+window.excelCargas = async function(n) {
+  if (typeof ExcelJS === 'undefined') { toast('No se pudo cargar el generador de Excel. Reintentá.', 'err'); return; }
+  const x = cargasExcel(S_SERV.mes, n);
+  if (!x) { toast('No hay jornadas para exportar', 'err'); return; }
+  await xlDescargar(x.wb, x.archivo);
 };
 // Mesa de entrada: hojas "Liquidación" y "Facturación", como la planilla modelo
-window.excelMesa = async function() {
-  if (typeof ExcelJS === 'undefined') { toast('No se pudo cargar el generador de Excel. Reintentá.', 'err'); return; }
-  const periodo = S_SERV.mes, d = servData('mesa', periodo), t = valoresMesa(periodo);
+function mesaExcel(periodo) {
+  const d = servData('mesa', periodo), t = valoresMesa(periodo);
   const liqs = liqsServ('arena-mesa', periodo);
   const pers = d.personas.map(pid => ({ p: persDe(pid), dias: (d.pres[pid] || []).length, aus: d.aus?.[pid] || [], sueldo: liqs.find(l => l.persona_id === pid)?.total ?? (t.sueldo || 0) }));
   const hayAus = pers.some(x => x.aus.length);
-  if (!pers.length) { toast('No hay personas cargadas en el mes', 'err'); return; }
+  if (!pers.length) return null;
   const mes = mesNombre(periodo), wb = new ExcelJS.Workbook();
   const L = xlHoja(wb, 'Liquidación', { B: 12.33, C: 16 });
   xlFila(L, XL_COLS_LIQ, { bold: true });
@@ -7793,7 +7805,13 @@ window.excelMesa = async function() {
   xlFila(F, [`VALOR VENTA MENSUAL TARIFARIO ${mes.toUpperCase()}`, 'VALOR c/ IVA', 'Días trabajados', ...(hayAus ? ['Ausencias', 'Días ausente'] : [])], { bold: true });
   pers.forEach(x => { const r = xlFila(F, [t.venta || 0, null, x.dias, ...(hayAus ? [x.aus.length, x.aus.map(f => fd(f).slice(0, 5)).join(', ')] : [])], { formatos: { 1: '"$"#,##0.00', 2: '"$"#,##0.00' } });
     r.getCell(2).value = { formula: `A${r.number}*1.21`, result: Math.round((t.venta || 0) * 121) / 100 }; });
-  await xlDescargar(wb, `FACTURACIÓN y LIQUIDACIÓN MESA DE ENTRADA ARENA ${mes.toUpperCase()} ${periodo.slice(0, 4)}.xlsx`);
+  return { wb, archivo: `FACTURACIÓN y LIQUIDACIÓN MESA DE ENTRADA ARENA ${mes.toUpperCase()} ${periodo.slice(0, 4)}.xlsx` };
+}
+window.excelMesa = async function() {
+  if (typeof ExcelJS === 'undefined') { toast('No se pudo cargar el generador de Excel. Reintentá.', 'err'); return; }
+  const x = mesaExcel(S_SERV.mes);
+  if (!x) { toast('No hay personas cargadas en el mes', 'err'); return; }
+  await xlDescargar(x.wb, x.archivo);
 };
 
 // ══════════════════════════════════════════════
@@ -8785,71 +8803,130 @@ function factsSinDrive() {
   return (APP.facturaciones || []).filter(f => /^\d{4}-\d{2}$/.test(f.periodo || '') && f.periodo >= desde && !f.detalle?.drive?.id && f.evento_id && f.detalle)
     .sort((a, b) => (a.periodo + (a.fecha || '').slice(0, 2)).localeCompare(b.periodo + (b.fecha || '').slice(0, 2)));
 }
+
+// ── Cargas (un Excel por semana) y mesa de entrada (uno por mes): mismo mecanismo, cada uno a su carpeta del año.
+// Se suben solos al liquidar, con el nombre de siempre: "Liquidación Cargas - Semana 2 de Diciembre" y
+// "FACTURACIÓN y LIQUIDACIÓN MESA DE ENTRADA ARENA DICIEMBRE 2026".
+const DRIVE_CARP = [['carpetas', 'Orientadores', 'FC ORIENTADORES'], ['carpetasCargas', 'Cargas', 'Cargas'], ['carpetasMesa', 'Mesa de entrada', 'Mesa de entrada']];
+const DRIVE_SERV = { cargas: { cfg: 'carpetasCargas', nombre: 'Cargas', lugar: 'arena-cargas' }, mesa: { cfg: 'carpetasMesa', nombre: 'Mesa de entrada', lugar: 'arena-mesa' } };
+const servDriveKey = (tipo, n) => tipo === 'cargas' ? String(n) : 'mes';
+const servDriveDe = (tipo, periodo, n) => servData(tipo, periodo).drive?.[servDriveKey(tipo, n)] || null;
+const servDriveCarpeta = (tipo, periodo) => (driveCfg()[DRIVE_SERV[tipo].cfg] || {})[periodo.slice(0, 4)] || '';
+async function subirServDrive(tipo, periodo, n) {
+  const carpeta = servDriveCarpeta(tipo, periodo);
+  if (!carpeta) throw new Error(`falta indicar la carpeta de Drive de ${DRIVE_SERV[tipo].nombre} ${periodo.slice(0, 4)}`);
+  if (typeof ExcelJS === 'undefined') throw new Error('no se pudo cargar el generador de Excel');
+  const x = tipo === 'cargas' ? cargasExcel(periodo, n) : mesaExcel(periodo);
+  if (!x) throw new Error('no hay nada para exportar');
+  const buf = await x.wb.xlsx.writeBuffer();
+  const j = await driveLlamar({ accion: 'subir', carpeta, mes: +periodo.slice(5, 7), archivo: x.archivo, marca: `sbs-${tipo}:${periodo}${tipo === 'cargas' ? ':' + n : ''}`, base64: bufABase64(buf) });
+  const drive = { id: j.id, url: j.url, archivo: x.archivo, carpeta: j.carpeta, fecha: new Date().toISOString() };
+  const d = servData(tipo, periodo); d.drive = { ...(d.drive || {}), [servDriveKey(tipo, n)]: drive };
+  await servGuardar(tipo, periodo, d);   // deja anotado dónde quedó
+  return drive;
+}
+// Al liquidar: sube y devuelve cómo le fue (null si ese servicio no tiene carpeta, está en pausa o el mes es anterior a la conexión).
+async function subirServDriveAuto(tipo, periodo, n) {
+  if (!driveActivo() || periodo < (driveCfg().desde || '') || !servDriveCarpeta(tipo, periodo)) return null;
+  try { return { ok: true, ...(await subirServDrive(tipo, periodo, n)) }; } catch (e) { return { ok: false, error: e.message }; }
+}
+window.subirServDriveManual = async function(tipo, n) {
+  const periodo = S_SERV.mes; if (!driveConectado()) { modalDrive(); return; }
+  loading(true);
+  try { const d = await subirServDrive(tipo, periodo, n); loading(false); toast(`Subido a Drive: ${d.carpeta}`, 'ok'); render(); }
+  catch (e) { loading(false); toast('No se pudo subir a Drive: ' + e.message, 'err'); render(); if (/carpeta de Drive/.test(e.message)) modalDrive(); }
+};
+// Botón de cada semana de cargas / del mes de mesa: acceso al archivo si ya está en Drive, o subirlo si está liquidado.
+function servDriveBtn(tipo, periodo, n, liquidada) {
+  const dr = servDriveDe(tipo, periodo, n);
+  if (dr?.url) return `<a class="btn btn-sm" href="${esc2(dr.url)}" target="_blank" rel="noopener" title="En Drive: ${esc2(dr.carpeta || '')} / ${esc2((dr.archivo || '').replace(/\.xlsx$/, ''))}. Abrir"><i class="ti ti-brand-google-drive" style="color:var(--green)"></i></a>`;
+  return driveConectado() && liquidada && servDriveCarpeta(tipo, periodo) ? `<button class="btn btn-sm" title="Subir a Drive" onclick="subirServDriveManual('${tipo}',${n})"><i class="ti ti-cloud-upload"></i></button>` : '';
+}
+// Semanas de cargas y meses de mesa ya liquidados (del mes de conexión en adelante) que todavía no están en Drive.
+function servSinDrive() {
+  const c = driveCfg(), desde = c.desde || mesActual(), out = [];
+  mesesServicios().filter(p => p >= desde && !esHistorico(p)).forEach(periodo => {
+    if (servDriveCarpeta('cargas', periodo)) semanasDelMes(periodo).forEach(w => {
+      if (liqsServ('arena-cargas', periodo).some(l => l.detalle?.semana === w.n) && !servDriveDe('cargas', periodo, w.n)) out.push({ tipo: 'cargas', periodo, n: w.n, nombre: `Liquidación Cargas - ${w.label} de ${mesNombre(periodo)}` }); });
+    if (servDriveCarpeta('mesa', periodo) && liqsServ('arena-mesa', periodo).length && !servDriveDe('mesa', periodo, 0)) out.push({ tipo: 'mesa', periodo, n: 0, nombre: `FACTURACIÓN y LIQUIDACIÓN MESA DE ENTRADA ARENA ${mesNombre(periodo).toUpperCase()} ${periodo.slice(0, 4)}` });
+  });
+  return out;
+}
 window.subirFactsPendientesDrive = async function() {
-  const pend = factsSinDrive(); if (!pend.length) return;
+  const tareas = [...factsSinDrive().map(f => ({ nombre: f.show, run: () => subirFactDrive(f.id) })), ...servSinDrive().map(x => ({ nombre: x.nombre, run: () => subirServDrive(x.tipo, x.periodo, x.n) }))];
+  if (!tareas.length) return;
   const box = document.getElementById('dr-pend'); let okN = 0; const fallas = [];
-  for (const [i, f] of pend.entries()) {
-    if (box) box.innerHTML = `<div class="spinner" style="display:inline-block;width:12px;height:12px;vertical-align:-2px;margin-right:6px"></div>Subiendo ${i + 1} de ${pend.length}: ${esc2(f.show)}…`;
-    try { await subirFactDrive(f.id); okN++; } catch (e) { fallas.push(`${f.show}: ${e.message}`); }
+  for (const [i, t] of tareas.entries()) {
+    if (box) box.innerHTML = `<div class="spinner" style="display:inline-block;width:12px;height:12px;vertical-align:-2px;margin-right:6px"></div>Subiendo ${i + 1} de ${tareas.length}: ${esc2(t.nombre)}…`;
+    try { await t.run(); okN++; } catch (e) { fallas.push(`${t.nombre}: ${e.message}`); }
   }
-  toast(fallas.length ? `Se subieron ${okN} de ${pend.length}. ${fallas[0]}` : `${okN} facturación${okN !== 1 ? 'es subidas' : ' subida'} a Drive`, fallas.length ? 'err' : 'ok');
+  toast(fallas.length ? `Se subieron ${okN} de ${tareas.length}. ${fallas[0]}` : `${okN} archivo${okN !== 1 ? 's subidos' : ' subido'} a Drive`, fallas.length ? 'err' : 'ok');
   render(); modalDrive();
 };
 window.modalDrive = function() {
-  const c = driveCfg(), anioHoy = +mesActual().slice(0, 4), anios = [...new Set([...Object.keys(c.carpetas || {}), String(anioHoy), String(anioHoy + 1)])].sort();
-  const pend = driveConectado() ? factsSinDrive() : [];
-  showModal(`<div class="modal" style="max-width:600px">
-    <div class="modal-t"><i class="ti ti-brand-google-drive"></i> Facturación en Google Drive</div>
-    <div style="font-size:13px;color:var(--text2);margin-bottom:12px">Al guardar una facturación, su Excel se sube solo a la carpeta del mes con el nombre de siempre (<em>4. FC OMAR COURTZ 04/12 - ORIENTADORES</em>). Si la corregís y volvés a guardar, reemplaza el archivo.</div>
-    <div class="alert ${driveConectado() ? 'alert-ok' : 'alert-warn'}" style="margin-bottom:12px"><span>${driveConectado() ? (c.activo === false ? 'Conectado, pero la subida automática está en pausa.' : `Conectado. Sube sola desde ${mesLabel(c.desde || mesActual()).toLowerCase()}.`) : 'Todavía no está conectado. Hace falta publicar una vez el script en tu cuenta de Google.'}</span></div>
+  const c = driveCfg(), anioHoy = mesActual().slice(0, 4);
+  const otros = [...new Set([...DRIVE_CARP.flatMap(([k]) => Object.keys(c[k] || {})), String(+anioHoy + 1)])].filter(a => a !== anioHoy).sort();
+  const campos = a => DRIVE_CARP.map(([k, nom, carp]) => `<label class="fl" style="margin-top:8px">${nom} ${a} <span style="font-weight:400">· link de la carpeta «${carp}${k === 'carpetas' ? ' ' + a : ''}» en Drive</span></label>
+    <input class="dr-carp" data-k="${k}" data-nom="${nom}" data-anio="${a}" value="${esc2((c[k] || {})[a] ? 'https://drive.google.com/drive/folders/' + c[k][a] : '')}" placeholder="https://drive.google.com/drive/folders/…" autocomplete="off" spellcheck="false">`).join('');
+  const pendF = driveConectado() ? factsSinDrive() : [], pendS = driveConectado() ? servSinDrive() : [], nPend = pendF.length + pendS.length;
+  showModal(`<div class="modal" style="max-width:600px;max-height:92vh;overflow:auto">
+    <div class="modal-t"><i class="ti ti-brand-google-drive"></i> Excel en Google Drive</div>
+    <div style="font-size:13px;color:var(--text2);margin-bottom:12px">Los Excel se suben solos a la carpeta del mes con el nombre de siempre: la facturación de orientadores al guardarla, cargas al liquidar la semana y mesa de entrada al liquidar el mes. Si corregís y volvés a guardar o liquidar, reemplaza el archivo.</div>
+    <div class="alert ${driveConectado() ? 'alert-ok' : 'alert-warn'}" style="margin-bottom:12px"><span>${driveConectado() ? (c.activo === false ? 'Conectado, pero la subida automática está en pausa.' : `Conectado. Se suben solos desde ${mesLabel(c.desde || mesActual()).toLowerCase()}.`) : 'Todavía no está conectado. Hace falta publicar una vez el script en tu cuenta de Google.'}</span></div>
     <details ${driveConectado() ? '' : 'open'} style="margin-bottom:12px;font-size:13px">
       <summary style="cursor:pointer;font-weight:600">Cómo se conecta (una sola vez)</summary>
       <ol style="margin:8px 0 0 18px;padding:0;line-height:1.6">
         <li>Entrá a <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">script.google.com</a> con tu cuenta de SBS y creá un proyecto nuevo.</li>
-        <li>Borrá lo que trae, pegá el script y guardá. <button class="btn btn-sm" onclick="copiarScriptDrive()"><i class="ti ti-copy"></i> Copiar script</button></li>
-        <li>Elegí la función <strong>configurar</strong>, tocá <strong>Ejecutar</strong> y aceptá los permisos. En el registro aparece la <strong>clave</strong>.</li>
+        <li>Dejá el editor vacío (Ctrl+A y Supr), pegá el script y guardá. <button class="btn btn-sm" onclick="copiarScriptDrive()"><i class="ti ti-copy"></i> Copiar script</button></li>
+        <li>Elegí la función <strong>configurar</strong>, tocá <strong>Ejecutar</strong> y aceptá los permisos. En el registro aparece la <strong>clave</strong> (64 letras y números).</li>
         <li><strong>Implementar → Nueva implementación → Aplicación web</strong>. Ejecutar como: <em>Yo</em>. Quién tiene acceso: <em>Cualquier usuario</em>. Copiá la URL.</li>
-        <li>Pegá acá abajo la URL, la clave y el link de la carpeta del año.</li>
+        <li>Pegá acá abajo la URL, la clave y el link de cada carpeta.</li>
       </ol>
     </details>
     <label class="fl">URL de la aplicación web (termina en /exec)</label>
     <input id="dr-url" value="${esc2(c.url || '')}" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" spellcheck="false">
     <label class="fl" style="margin-top:8px">Clave</label>
     <input id="dr-clave" value="" placeholder="${c.clave ? 'Guardada. Dejala vacía para no cambiarla.' : 'La que muestra el script al ejecutar «configurar»'}" autocomplete="off" spellcheck="false">
-    ${anios.map(a => `<label class="fl" style="margin-top:8px">Carpeta de ${a} en Drive (link de «FC ORIENTADORES ${a}»)</label>
-    <input class="dr-carp" data-anio="${a}" value="${esc2((c.carpetas || {})[a] ? 'https://drive.google.com/drive/folders/' + c.carpetas[a] : '')}" placeholder="https://drive.google.com/drive/folders/…" autocomplete="off" spellcheck="false">`).join('')}
+    ${campos(anioHoy)}
+    <details style="margin-top:10px;font-size:13px" ${otros.some(a => DRIVE_CARP.some(([k]) => (c[k] || {})[a])) ? 'open' : ''}><summary style="cursor:pointer;color:var(--text2)">Carpetas de ${otros.join(' y ')}</summary>${otros.map(campos).join('')}</details>
     <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-top:10px;font-size:13px">
-      <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="dr-activo" style="width:auto" ${c.activo === false ? '' : 'checked'}> Subir sola al guardar</label>
+      <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="dr-activo" style="width:auto" ${c.activo === false ? '' : 'checked'}> Subir solos</label>
       <label style="display:flex;gap:6px;align-items:center">desde <input type="month" id="dr-desde" value="${esc2(c.desde || mesActual())}" style="width:150px;padding:4px 8px"></label>
     </div>
-    <div id="dr-res" style="font-size:12.5px;margin-top:10px;min-height:18px"></div>
-    ${pend.length ? `<div style="border-top:1px solid var(--border);margin-top:8px;padding-top:10px;font-size:13px">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><strong>${pend.length} sin subir</strong>
-        <button class="btn btn-sm btn-success" onclick="subirFactsPendientesDrive()"><i class="ti ti-cloud-upload"></i> Subir ${pend.length === 1 ? 'la que falta' : `las ${pend.length} que faltan`}</button></div>
-      <div id="dr-pend" style="color:var(--text2);margin-top:6px;max-height:110px;overflow:auto">${pend.map(f => { const d = factDestinoDrive(f); return `<div>${esc2(d.archivo ? d.archivo.replace(/\.xlsx$/, '') : f.show + ' · ' + (f.fecha || ''))}${d.error ? ` <span style="color:var(--red)">· ${esc2(d.error)}</span>` : ''}</div>`; }).join('')}</div></div>` : ''}
+    <div id="dr-res" style="font-size:12.5px;margin-top:10px;min-height:18px;line-height:1.5"></div>
+    ${nPend ? `<div style="border-top:1px solid var(--border);margin-top:8px;padding-top:10px;font-size:13px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><strong>${nPend} sin subir</strong>
+        <button class="btn btn-sm btn-success" onclick="subirFactsPendientesDrive()"><i class="ti ti-cloud-upload"></i> Subir ${nPend === 1 ? 'el que falta' : `los ${nPend} que faltan`}</button></div>
+      <div id="dr-pend" style="color:var(--text2);margin-top:6px;max-height:110px;overflow:auto">${pendF.map(f => { const d = factDestinoDrive(f); return `<div>${esc2(d.archivo ? d.archivo.replace(/\.xlsx$/, '') : f.show + ' · ' + (f.fecha || ''))}${d.error ? ` <span style="color:var(--red)">· ${esc2(d.error)}</span>` : ''}</div>`; }).join('')}${pendS.map(x => `<div>${esc2(x.nombre)}</div>`).join('')}</div></div>` : ''}
     <div class="modal-f"><button class="btn" onclick="closeModal()">Cerrar</button>
       <button class="btn" onclick="probarDrive()"><i class="ti ti-plug-connected"></i> Probar conexión</button>
       <button class="btn btn-primary" onclick="guardarDriveCfg()"><i class="ti ti-device-floppy"></i> Guardar</button></div></div>`);
 };
 function leerDriveForm() {
-  const c = driveCfg(), carpetas = {}, malos = [];
-  document.querySelectorAll('.dr-carp').forEach(i => { const v = i.value.trim(); if (!v) return; const id = driveIdDeLink(v); if (id) carpetas[i.dataset.anio] = id; else malos.push(i.dataset.anio); });
-  const url = $v('dr-url');
+  const c = driveCfg(), carp = Object.fromEntries(DRIVE_CARP.map(([k]) => [k, {}])), malos = [];
+  document.querySelectorAll('.dr-carp').forEach(i => { const v = i.value.trim(); if (!v) return; const id = driveIdDeLink(v); if (id) carp[i.dataset.k][i.dataset.anio] = id; else malos.push(`${i.dataset.nom} ${i.dataset.anio}`); });
+  const url = $v('dr-url'), cl = $v('dr-clave'), m = cl.match(/[0-9a-f]{64}/);
   if (url && !/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) return { error: 'La URL tiene que ser la de la aplicación web: empieza con https://script.google.com/macros/s/ y termina en /exec.' };
+  if (cl && !m) return { error: 'Esa no es la clave. La clave son 64 letras y números y aparece en el registro del script al ejecutar «configurar». Lo que empieza con AKfy es el ID de la implementación.' };
   if (malos.length) return { error: `No reconozco el link de la carpeta de ${malos.join(' y ')}. Abrí la carpeta en Drive y copiá la dirección del navegador.` };
-  return { cfg: { url, clave: $v('dr-clave') || c.clave || '', carpetas, activo: !!document.getElementById('dr-activo')?.checked, desde: $v('dr-desde') || c.desde || mesActual() } };
+  return { cfg: { ...c, url, clave: m ? m[0] : c.clave || '', ...carp, activo: !!document.getElementById('dr-activo')?.checked, desde: $v('dr-desde') || c.desde || mesActual() } };
 }
 const drMsg = (t, tipo) => { const b = document.getElementById('dr-res'); if (b) b.innerHTML = `<span style="color:var(--${tipo === 'err' ? 'red' : tipo === 'ok' ? 'green' : 'text2'})">${t}</span>`; };
 window.probarDrive = async function() {
-  const { cfg, error } = leerDriveForm(); if (error) { drMsg(esc2(error), 'err'); return null; }
-  if (!cfg.url || !cfg.clave) { drMsg('Faltan la URL y la clave.', 'err'); return null; }
-  const hoy = mesActual(), anio = hoy.slice(0, 4);
+  const { cfg, error } = leerDriveForm(); if (error) { drMsg(esc2(error), 'err'); return; }
+  if (!cfg.url || !cfg.clave) { drMsg('Faltan la URL y la clave.', 'err'); return; }
+  const hoy = mesActual(), anio = hoy.slice(0, 4), mes = +hoy.slice(5, 7);
   drMsg('Probando…');
   try {
-    const j = await driveLlamar({ accion: 'probar', carpeta: cfg.carpetas[anio] || '', mes: +hoy.slice(5, 7) }, cfg);
-    drMsg(j.carpeta ? `Conexión correcta. Carpeta de ${anio}: <strong>${esc2(j.carpeta)}</strong> (${j.subcarpetas} carpeta${j.subcarpetas !== 1 ? 's' : ''} adentro). ${j.mes ? `Este mes va a «${esc2(j.mes)}».` : `La carpeta de ${DRIVE_MESES[+hoy.slice(5, 7) - 1]} se crea con la primera subida.`}` : `Conexión correcta. Falta el link de la carpeta de ${anio}.`, j.carpeta ? 'ok' : 'err');
-    return j.carpeta ? cfg : null;
-  } catch (e) { drMsg('No funcionó: ' + esc2(e.message) + '.', 'err'); return null; }
+    await driveLlamar({ accion: 'probar' }, cfg);   // primero, que la dirección y la clave anden
+    const lineas = []; let mal = false;
+    for (const [k, nom] of DRIVE_CARP) {
+      const id = (cfg[k] || {})[anio]; if (!id) { lineas.push(`${nom}: sin carpeta, no se sube.`); continue; }
+      try { const j = await driveLlamar({ accion: 'probar', carpeta: id, mes }, cfg); lineas.push(`${nom}: <strong>${esc2(j.carpeta)}</strong> → ${j.mes ? `«${esc2(j.mes)}»` : `la carpeta de ${DRIVE_MESES[mes - 1]} se crea con la primera subida`}.`); }
+      catch (e) { mal = true; lineas.push(`${nom}: ${esc2(e.message)}.`); }
+    }
+    drMsg((mal ? 'La conexión anda, pero hay una carpeta con problemas.' : 'Conexión correcta.') + '<br>' + lineas.join('<br>'), mal ? 'err' : 'ok');
+  } catch (e) { drMsg('No funcionó: ' + esc2(e.message) + '.', 'err'); }
 };
 window.guardarDriveCfg = async function() {
   const { cfg, error } = leerDriveForm(); if (error) { drMsg(esc2(error), 'err'); return; }
