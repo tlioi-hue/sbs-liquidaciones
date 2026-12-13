@@ -5685,7 +5685,7 @@ async function pgFacturacion(el, ac) {
         <input type="file" id="fact-file" accept="application/pdf" style="display:none" onchange="subirFacturaArena(this)">
         <div style="display:flex;gap:6px">
           <input type="file" id="paq-file" accept=".json,application/json" style="display:none" onchange="leerPaquete(this)">
-          ${mailListo() ? `<button class="btn" onclick="modalAvisoFact()" title="Armar el mail a Administración con las planillas subidas a Drive desde el último aviso"><i class="ti ti-mail-forward"></i> Avisar a Administración${(n => n ? ` <span class="badge bw" style="font-size:10px">${n}</span>` : '')(factsSinAviso().length)}</button>` : ''}
+          ${mailListo() ? `<button class="btn" onclick="modalAvisoFact()" title="Armar el mail a Administración con las planillas de Drive que elijas (vienen marcadas las que todavía no avisaste)"><i class="ti ti-mail-forward"></i> Avisar a Administración${(n => n ? ` <span class="badge bw" style="font-size:10px">${n}</span>` : '')(factsSinAviso().length)}</button>` : ''}
           <button class="btn" onclick="modalDrive()" title="${driveConectado() ? 'Los Excel se suben solos a Google Drive al guardar' : 'Conectar con Google Drive para que los Excel se suban solos'}"><i class="ti ti-brand-google-drive"${driveActivo() ? ' style="color:var(--green)"' : ''}></i> Drive${driveConectado() ? (() => { const n = factsSinDrive().length + servSinDrive().length + quinSinDrive().length; return n ? ` <span class="badge bw" style="font-size:10px">${n} sin subir</span>` : ''; })() : ''}</button>
           <button class="btn" onclick="document.getElementById('paq-file').click()" title="Carga de una vez facturaciones, tarifario, cargas y mesa de entrada armados desde las planillas"><i class="ti ti-package-import"></i> Importar paquete de datos</button>
           <button class="btn btn-primary" onclick="document.getElementById('fact-file').click()"><i class="ti ti-upload"></i> Procesar nuevo pedido</button>
@@ -9047,29 +9047,35 @@ function quincenaDriveBtns(q) {
   return reg.drive?.url ? `<a class="btn btn-sm" href="${esc2(reg.drive.url)}" target="_blank" rel="noopener" title="En Drive: ${esc2(reg.drive.carpeta || '')} / ${esc2(sinXlsx(reg.drive.archivo))}. Abrir"><i class="ti ti-brand-google-drive" style="color:var(--green)"></i></a>${mailBtn(reg.mail, `enviarMailQuincena('${q.id}')`)}`
     : `<button class="btn btn-sm" title="Subir a Drive" onclick="subirQuincenaDriveManual('${q.id}')"><i class="ti ti-cloud-upload"></i></button>`;
 }
-// Facturación: el aviso sale cuando el usuario lo decide, con las planillas subidas desde el último aviso.
-function factsSinAviso() {
+// Facturación: el aviso sale cuando el usuario lo decide y con las planillas que elija. Vienen marcadas las subidas desde el
+// último aviso, pero se puede volver a avisar cualquiera de las que están en Drive (p. ej. si se borró el borrador).
+function factsEnDrive() {
   const desde = driveCfg().desde || mesActual();
-  return (APP.facturaciones || []).filter(f => f.detalle?.drive?.id && !f.detalle.drive.mail && /^\d{4}-\d{2}$/.test(f.periodo || '') && f.periodo >= desde && !factDestinoDrive(f).error)
+  return (APP.facturaciones || []).filter(f => f.detalle?.drive?.id && /^\d{4}-\d{2}$/.test(f.periodo || '') && f.periodo >= desde && !factDestinoDrive(f).error)
     .sort((a, b) => a.periodo.localeCompare(b.periodo) || factDestinoDrive(a).n - factDestinoDrive(b).n);
 }
+const factsSinAviso = () => factsEnDrive().filter(f => !f.detalle.drive.mail);
 window.modalAvisoFact = function(per) {
   if (!mailListo()) { modalDrive(); return; }
-  const pend = factsSinAviso(), meses = [...new Set(pend.map(f => f.periodo))];
-  if (!pend.length) { toast('No hay planillas nuevas en Drive para avisar', ''); return; }
-  if (!meses.includes(per)) per = meses[0];
-  const m = mailCfg();
+  const todas = factsEnDrive(), meses = [...new Set(todas.map(f => f.periodo))];
+  if (!todas.length) { toast('Todavía no hay planillas de facturación en Drive', ''); return; }
+  if (!meses.includes(per)) per = todas.find(f => !f.detalle.drive.mail)?.periodo || meses[meses.length - 1];   // el mes con algo sin avisar o, si no, el último
+  const m = mailCfg(), delMes = todas.filter(f => f.periodo === per), nPend = delMes.filter(f => !f.detalle.drive.mail).length;
+  const estado = mk => !mk ? '' : `<span style="margin-left:auto;font-size:11.5px;color:var(--text2);white-space:nowrap">${marcaBorr(mk) ? 'borrador' : 'avisada'} ${marcaFecha(mk)}</span>`;
   showModal(`<div class="modal" style="max-width:600px;max-height:92vh;overflow:auto">
     <div class="modal-t"><i class="ti ti-mail-forward"></i> Avisar a Administración</div>
-    <div style="font-size:13px;color:var(--text2);margin-bottom:10px">Planillas de facturación subidas a Drive que todavía no avisaste. Elegí cuáles van en este mail.${mailBorr() ? ' Queda en Borradores de tu Gmail: lo revisás y lo enviás vos.' : ''}</div>
-    ${meses.length > 1 ? `<select onchange="modalAvisoFact(this.value)" style="margin-bottom:8px">${meses.map(x => `<option value="${x}" ${x === per ? 'selected' : ''}>${mesLabel(x)}</option>`).join('')}</select>` : ''}
-    <div style="border:1px solid var(--border);border-radius:10px;padding:6px 10px;max-height:190px;overflow:auto;font-size:13px">${pend.filter(f => f.periodo === per).map(f => `<label style="display:flex;gap:8px;align-items:center;padding:3px 0;cursor:pointer"><input type="checkbox" class="av-chk" value="${f.id}" checked onchange="avisoFactPrev()" style="width:auto">${esc2(sinXlsx(factDestinoDrive(f).archivo))}</label>`).join('')}</div>
+    <div style="font-size:13px;color:var(--text2);margin-bottom:10px">Planillas de facturación que están en Drive. ${nPend ? 'Vienen marcadas las que todavía no avisaste; podés sumar o sacar las que quieras.' : 'Ya avisaste todas las de este mes: marcá las que quieras volver a avisar.'}${mailBorr() ? ' El mail queda en Borradores de tu Gmail: lo revisás y lo enviás vos.' : ''}</div>
+    <div style="display:flex;gap:10px;align-items:center;justify-content:space-between;margin-bottom:8px;font-size:12.5px">
+      ${meses.length > 1 ? `<select onchange="modalAvisoFact(this.value)" style="width:auto">${meses.map(x => `<option value="${x}" ${x === per ? 'selected' : ''}>${mesLabel(x)}</option>`).join('')}</select>` : '<span></span>'}
+      <span><a href="#" onclick="avisoFactMarcar(true);return false">Marcar todas</a> · <a href="#" onclick="avisoFactMarcar(false);return false">ninguna</a></span></div>
+    <div style="border:1px solid var(--border);border-radius:10px;padding:6px 10px;max-height:230px;overflow:auto;font-size:13px">${delMes.map(f => `<label style="display:flex;gap:8px;align-items:center;padding:3px 0;cursor:pointer"><input type="checkbox" class="av-chk" value="${f.id}" ${f.detalle.drive.mail ? '' : 'checked'} onchange="avisoFactPrev()" style="width:auto"><span>${esc2(sinXlsx(factDestinoDrive(f).archivo))}</span>${estado(f.detalle.drive.mail)}</label>`).join('')}</div>
     <div style="font-size:12.5px;margin-top:10px;color:var(--text2)">Para: ${esc2(m.para.join(', '))}${m.cc.length ? `<br>Con copia: ${esc2(m.cc.join(', '))}` : ''}</div>
     <div id="av-prev" style="white-space:pre-wrap;font-size:13px;background:var(--bg2);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-top:8px"></div>
     <div class="modal-f"><button class="btn" onclick="closeModal()">Cancelar</button>
       <button class="btn btn-primary" id="av-enviar" onclick="enviarAvisoFact()"><i class="ti ti-${mailBorr() ? 'mail-opened' : 'send'}"></i> ${mailBorr() ? 'Dejar en Borradores' : 'Enviar mail'}</button></div></div>`);
   avisoFactPrev();
 };
+window.avisoFactMarcar = function(si) { document.querySelectorAll('.av-chk').forEach(c => { c.checked = si; }); avisoFactPrev(); };
 const avisoFactSel = () => [...document.querySelectorAll('.av-chk:checked')].map(c => (APP.facturaciones || []).find(f => f.id === c.value)).filter(Boolean);
 window.avisoFactPrev = function() {
   const sel = avisoFactSel(), box = document.getElementById('av-prev'), btn = document.getElementById('av-enviar'); if (!box) return;
