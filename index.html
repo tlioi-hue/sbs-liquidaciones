@@ -5579,17 +5579,28 @@ const FACT_ETIQUETAS_ROT = new Set(FACT_ROT_BASE.flatMap(r => [normRot(r), normR
 const esRotulo = t => String(t || '').trim() === String(t || '').trim().toUpperCase() && FACT_ETIQUETAS_ROT.has(normRot(t));   // solo en MAYÚSCULAS (MOL, CAMPO): "Premium Points" u "Orientadores Calle" no son rótulos
 const FACT_IVA = 1.21;
 const factNum = s => parseInt(String(s).replace(/[^\d]/g, '')) || 0;
+// Horas extra: cuando la jornada es más larga que las 6 horas (p. ej. dos funciones, 9 hs), cada renglón lleva it.hx = horas extra
+// por puesto, que se facturan proporcionales al valor de 6 horas (3 hs extra = medio valor más), igual que en el pedido del Arena.
+// No confundir con it.extra, que marca renglones sueltos que no son puestos (p. ej. paquete VIP).
+const FACT_HS = 6;
+const factValorHx = it => (it.valor || 0) * (it.hx || 0) / FACT_HS;                      // valor de las horas extra, por puesto
+const factItTotal = it => (it.cant || 0) * ((it.valor || 0) + factValorHx(it));           // total del renglón
+const factHx = d => Math.max(0, ...(d.secciones || []).flatMap(s => (s.items || []).map(it => +it.hx || 0)));   // 0 = pedido sin horas extra
+const factHxTodos = d => [...new Set((d.secciones || []).flatMap(s => (s.items || []).map(it => +it.hx || 0)).filter(Boolean))];
 
 // Parsea las filas del PDF de STAFFING del Arena -> { show, fecha, secciones:[{zona, items:[{recurso,cant,valor}]}] }
 function parseFacturaArena(pdfRows) {
-  let show = '', fecha = '', fase = 'reg';
+  let show = '', fecha = '', fase = 'reg', hxHs = 0, totalPdf = null;
   const reg = [], prem = []; let personal = null;
+  const fechaDe = t => { const m = String(t).match(/\b(\d{2})[\/-](\d{2})[\/-](\d{4})\b/); return m ? `${m[1]}/${m[2]}/${m[3]}` : ''; };   // 12/12/2026 o 12-12-2026
   for (const rowItems of pdfRows) {
     const toks = rowItems.map(it => it.text);
     const joined = toks.join(' ');
     const up = joined.toUpperCase();
     if (toks[0] === 'SHOW') show = joined.replace(/^SHOW\s*/, '').split('CITACIONES')[0].replace(/\s+(Cargas|16hs).*$/i, '').trim();
-    if (toks[0] === 'FECHA') { const m = joined.match(/\d{2}\/\d{2}\/\d{4}/); if (m) fecha = m[0]; }
+    if (toks[0] === 'FECHA') fecha = fechaDe(joined) || fecha;
+    // Pedido con horas extra: trae una columna «VALOR X 3 Hs» entre el valor de la jornada y el total
+    const mHx = up.match(/VALOR\s*X\s*(\d+(?:[.,]\d+)?)\s*HS/); if (mHx) hxHs = parseFloat(mHx[1].replace(',', '.')) || 0;
     // Ojo: PDF.js suele devolver "SUBTOTAL PP" o "PREVIA + SHOW" como UN solo token,
     // por eso se detecta por la línea completa (no por token exacto).
     if (up.includes('PREVIA')) {
@@ -5599,8 +5610,8 @@ function parseFacturaArena(pdfRows) {
       continue;
     }
     if (up.includes('SUBTOTAL')) { fase = 'prem'; continue; }
-    if (up.startsWith('TOTAL')) continue;
-    // fila de datos: recurso ... cantidad $valor $total
+    if (up.startsWith('TOTAL')) { const mt = toks.filter(t => t.includes('$')); if (mt.length) totalPdf = factNum(mt[mt.length - 1]); continue; }
+    // fila de datos: recurso ... cantidad $valor [$valor horas extra] $total
     let idx = -1;
     for (let i = 0; i < toks.length; i++) {
       if (/^\d+$/.test(toks[i]) && i + 1 < toks.length && toks[i + 1].includes('$')) { idx = i; break; }
@@ -5609,7 +5620,9 @@ function parseFacturaArena(pdfRows) {
     let pal = toks.slice(0, idx).filter(t => !esRotulo(t));   // el rótulo de zona puede caer en cualquier posición de la fila
     const recurso = pal.join(' ').trim().replace('/ ', '/');
     if (!recurso) continue;
-    (fase === 'reg' ? reg : prem).push({ recurso, cant: factNum(toks[idx]), valor: factNum(toks[idx + 1]) });
+    const item = { recurso, cant: factNum(toks[idx]), valor: factNum(toks[idx + 1]) };
+    if (hxHs && String(toks[idx + 2] || '').includes('$') && String(toks[idx + 3] || '').includes('$')) item.hx = hxHs;   // valor, horas extra y total
+    (fase === 'reg' ? reg : prem).push(item);
   }
   // Cortar zonas regulares por su fila "Supervisor" (cada zona termina en una) y nombrarlas en orden
   const secciones = []; let bloque = [], zi = 0;
@@ -5624,26 +5637,26 @@ function parseFacturaArena(pdfRows) {
   if (personal) secciones.push({ zona: 'Personal', items: [personal] });
   if (!fecha) {   // rescate: buscar una fecha dd/mm/aaaa en cualquier parte del PDF
     for (const rowItems of pdfRows) {
-      const m = rowItems.map(it => it.text).join(' ').match(/\d{2}\/\d{2}\/\d{4}/);
-      if (m) { fecha = m[0]; break; }
+      const m = fechaDe(rowItems.map(it => it.text).join(' '));
+      if (m) { fecha = m; break; }
     }
   }
-  return { show, fecha, secciones };
+  return { show, fecha, secciones, ...(totalPdf ? { totalPdf } : {}) };
 }
 
 function factTotales(d) {
   let cantReg = 0, totReg = 0, cantPrem = 0, totPrem = 0, cantPers = 0, totPers = 0;
   d.secciones.forEach(s => {
     s.items.forEach(it => {
-      const t = (it.cant || 0) * (it.valor || 0);
+      const t = factItTotal(it);
       if (s.zona === 'PREMIUM') { cantPrem += it.cant || 0; totPrem += t; }
       else if (s.zona === 'Personal') { cantPers += it.cant || 0; totPers += t; }
       else { cantReg += it.cant || 0; totReg += t; }
     });
   });
   const cantTotal = cantReg + cantPrem + cantPers;
-  const total = totReg + totPrem + totPers;
-  return { cantReg, totReg, cantPrem, totPrem, cantPers, totPers, cantTotal, total, iva: Math.round(total * FACT_IVA * 100) / 100 };
+  const total = Math.round((totReg + totPrem + totPers) * 100) / 100;
+  return { cantReg, totReg, cantPrem, totPrem, cantPers, totPers, cantTotal, total, iva: Math.round(total * FACT_IVA * 100) / 100, hx: factHx(d) };
 }
 
 async function pgFacturacion(el, ac) {
@@ -6186,7 +6199,7 @@ function planPaquete(P) {
   const plan = { facturas: [], servicios: [], tarifario: [], avisos: [], correcciones: [] };
   const facs = APP.facturaciones || [];
   (P.facturaciones || []).forEach(f => {
-    const tot = (f.secciones || []).reduce((a, s) => a + (s.items || []).reduce((b, i) => b + (i.cant || 0) * (i.valor || 0), 0), 0);
+    const tot = (f.secciones || []).reduce((a, s) => a + (s.items || []).reduce((b, i) => b + factItTotal(i), 0), 0);
     let evs = (APP.eventos || []).filter(e => e.area === 'Movistar Arena' && showFechaISO(e) === f.fecha);
     if (evs.length > 1) { const bn = baseNombre(f.show); const m = evs.filter(e => baseNombre(e.nombre) === bn); if (m.length) evs = m; }
     const ev = evs[0];
@@ -6438,7 +6451,7 @@ function htmlFvlCargas(filtro) {
     const filas = shows.filter(e => showFechaISO(e).slice(0, 7) === m).map(e => {
       const f = showFechaISO(e), fs = facs.filter(x => x.evento_id === e.id);
       const its = fs.flatMap(x => (x.detalle?.secciones || []).flatMap(sx => sx.items || [])).filter(i => !i.extra && catDeRecurso(i.recurso) === 'CARGAS');
-      const ped = its.reduce((a, i) => a + (i.cant || 0), 0), fact = its.reduce((a, i) => a + (i.cant || 0) * (i.valor || 0), 0);
+      const ped = its.reduce((a, i) => a + (i.cant || 0), 0), fact = its.reduce((a, i) => a + factItTotal(i), 0);
       const pr = presDia(f), liq = pr * sueldo, costo = Math.round(liq * (1 + cp / 100)), dif = fact - costo;
       if (fs.length) { mF += fact; mC += costo; }
       return `<tr><td>${fd(f)}</td><td><strong>${e.nombre}</strong>${!fs.length ? ' <span class="badge bw" style="font-size:10px">sin facturar</span>' : ''}</td>
@@ -7462,7 +7475,7 @@ window.verDiaCargas = function(f) {
   const sh = showsDelDia(f), sueldo = sueldoCargas(periodo);
   const items = sh.flatMap(e => facs.filter(x => x.evento_id === e.id).flatMap(x => (x.detalle?.secciones || []).flatMap(s => s.items || []))).filter(i => !i.extra && catDeRecurso(i.recurso) === 'CARGAS');
   const tieneFact = sh.some(e => facs.some(x => x.evento_id === e.id));
-  const ped = items.reduce((a, i) => a + (i.cant || 0), 0), fact = items.reduce((a, i) => a + (i.cant || 0) * (i.valor || 0), 0);
+  const ped = items.reduce((a, i) => a + (i.cant || 0), 0), fact = items.reduce((a, i) => a + factItTotal(i), 0);
   const pres = d.personas.filter(pid => (d.pres[pid] || []).includes(f));
   const liq = pres.length * sueldo, costo = costoLaboral(liq);
   const w = semanasDelMes(periodo).find(x => x.dias.includes(f)), L = w ? liqsServ('arena-cargas', periodo).filter(l => l.detalle?.semana === w.n) : [];
@@ -7834,7 +7847,7 @@ function calcPL(ventas, personal, fijos, E) {
 // Facturación de cargas de un show (renglones de cargas del pedido; las horas extra no cuentan)
 function cargasFactDe(evId) {
   return (APP.facturaciones || []).filter(f => f.evento_id === evId).flatMap(f => (f.detalle?.secciones || []).flatMap(s => s.items || []))
-    .filter(i => !i.extra && catDeRecurso(i.recurso) === 'CARGAS').reduce((a, i) => a + (i.cant || 0) * (i.valor || 0), 0);
+    .filter(i => !i.extra && catDeRecurso(i.recurso) === 'CARGAS').reduce((a, i) => a + factItTotal(i), 0);
 }
 // Estado de resultados de cada área, con los mismos criterios que el total: costos fijos según ventas, Ganancias según
 // EBIT positivo, y los redondeos ajustados para que la suma de las áreas dé exactamente el total.
@@ -7874,7 +7887,7 @@ function buildInforme(tipo, periodo) {
     facs.filter(f => f.evento_id === r.ev.id).forEach(f => (f.detalle?.secciones || []).forEach(sec => {
       const z = sec.zona === 'PREMIUM' ? 'Premium' : sec.zona === 'Personal' ? 'Stagehands / cargas' : (sec.zona || 'Otros');
       zmap[z] = zmap[z] || { zona: z, cant: 0, monto: 0 };
-      (sec.items || []).forEach(it => { if (!it.extra) zmap[z].cant += it.cant || 0; zmap[z].monto += (it.cant || 0) * (it.valor || 0); });
+      (sec.items || []).forEach(it => { if (!it.extra) zmap[z].cant += it.cant || 0; zmap[z].monto += factItTotal(it); });
     }));
     const zonas = Object.values(zmap).filter(z => z.monto > 0).sort((a, b) => b.monto - a.monto);
     const posiciones = Object.entries(r.posiciones || {}).map(([posicion, v]) => ({ posicion, cant: v.cant, monto: Math.round(v.monto), aparte: !!v.aparte, sbs: esCoordinador(posicion) })).sort((a, b) => b.monto - a.monto);
@@ -8525,32 +8538,38 @@ function renderFacturaPreviewHTML(d) {
       ? `<span style="font-size:12px;color:#1a7a3e">✓ coincide (${presSel} presentes)</span>`
       : `<span style="font-size:12px;color:#b45309">⚠ difiere en ${dif > 0 ? '+' : ''}${dif} · pedido ${T.cantTotal}, presentes ${presSel}</span>`;
   }
-  const filasHTML = [];
+  const filasHTML = [], hxOn = T.hx > 0, hxU = factHxTodos(d), hxTd = hxOn ? '<td></td><td></td>' : '';
   d.secciones.forEach((s, zi) => {
     const esBloque = !['PREMIUM', 'Personal'].includes(s.zona);
     s.items.forEach((it, ii) => {
-      const total = (it.cant || 0) * (it.valor || 0);
+      const total = factItTotal(it);
       filasHTML.push(`<tr>
         <td style="color:var(--text2);font-size:11px">${ii === 0 && s.zona !== 'PREMIUM' ? s.zona : ''}</td>
         <td>${it.recurso}</td>
         <td style="text-align:center"><input type="number" min="0" value="${it.cant || 0}" style="width:56px;text-align:center" onchange="editFactura(${zi},${ii},'cant',this.value)"></td>
         <td style="text-align:right"><input type="number" min="0" value="${it.valor || 0}" style="width:100px;text-align:right" onchange="editFactura(${zi},${ii},'valor',this.value)"></td>
+        ${hxOn ? `<td style="text-align:center"><input type="number" min="0" step="0.5" value="${it.hx || 0}" style="width:54px;text-align:center" onchange="editFactura(${zi},${ii},'hx',this.value)"></td>
+        <td style="text-align:right;color:var(--text2)">${it.hx ? fmt(factValorHx(it)) : '—'}</td>` : ''}
         <td style="text-align:right;font-weight:500">${fmt(total)}</td>
       </tr>`);
     });
-    if (s.zona === 'PREMIUM') filasHTML.push(subFacturaRow('Subtotal', T.cantPrem, T.totPrem));
+    if (s.zona === 'PREMIUM') filasHTML.push(subFacturaRow('Subtotal', T.cantPrem, T.totPrem, hxTd));
     else if (s.zona === 'Personal') { /* total abajo */ }
     // subtotal regular: después de la última zona regular
     if (esBloque && (d.secciones[zi + 1] && ['PREMIUM', 'Personal'].includes(d.secciones[zi + 1].zona) || !d.secciones[zi + 1])) {
-      filasHTML.push(subFacturaRow('Subtotal', T.cantReg, T.totReg));
+      filasHTML.push(subFacturaRow('Subtotal', T.cantReg, T.totReg, hxTd));
     }
   });
+  // ¿Suma lo mismo que el total que trae el pedido? (el PDF lo muestra redondeado al peso)
+  const difPdf = d.totalPdf ? Math.round(T.total) - d.totalPdf : 0;
+  const chkPdf = !d.totalPdf ? '' : Math.abs(T.total - d.totalPdf) <= 1 ? `<div style="font-size:11.5px;color:#1a7a3e">✓ igual al total del pedido</div>`
+    : `<div style="font-size:11.5px;color:#b45309">⚠ el pedido dice ${fmt(d.totalPdf)} (${difPdf > 0 ? '+' : '−'}${fmt(Math.abs(difPdf))})</div>`;
   // ¿Los valores del pedido son los del tarifario del mes del show? (pasa cuando el Arena manda un pedido armado el mes anterior)
   const perShow = factResolverShow(d).periodo, DV = factDifValores(d, perShow);
   const avisoVal = DV.dif.length ? `<div class="alert alert-warn" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
       <i class="ti ti-alert-triangle"></i>
       <span style="flex:1;min-width:260px">${DV.dif.length} ${DV.dif.length !== 1 ? 'renglones tienen' : 'renglón tiene'} un valor distinto al del tarifario de <strong>${mesLabel(perShow).toLowerCase()}</strong>
-        (${esc2(DV.dif[0].it.recurso)}: ${fmt(DV.dif[0].it.valor || 0)} en el pedido, ${fmt(DV.dif[0].v)} en el tarifario). Con el tarifario, el total pasa de ${fmt(T.total)} a <strong>${fmt(T.total + DV.dif.reduce((a, x) => a + (x.v - (x.it.valor || 0)) * (x.it.cant || 0), 0))}</strong>.</span>
+        (${esc2(DV.dif[0].it.recurso)}: ${fmt(DV.dif[0].it.valor || 0)} en el pedido, ${fmt(DV.dif[0].v)} en el tarifario). Con el tarifario, el total pasa de ${fmt(T.total)} a <strong>${fmt(T.total + DV.dif.reduce((a, x) => a + (x.v - (x.it.valor || 0)) * (x.it.cant || 0) * (1 + (x.it.hx || 0) / FACT_HS), 0))}</strong>.</span>
       <button class="btn btn-sm btn-primary" onclick="factUsarValoresMes()"><i class="ti ti-refresh"></i> Usar los valores de ${mesLabel(perShow).split(' ')[0].toLowerCase()}</button></div>` : '';
   return `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:10px">
@@ -8567,6 +8586,9 @@ function renderFacturaPreviewHTML(d) {
     <div class="alert" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:var(--card);border:1px solid var(--border)">
       <div><span style="color:var(--text2);font-size:12px">Total staff pedido</span><div style="font-size:20px;font-weight:700">${T.cantTotal}</div></div>
       <div style="width:1px;height:34px;background:var(--border)"></div>
+      <div title="Jornada más larga que las 6 horas (por ejemplo, dos funciones: 9 hs = 3 horas extra). Se facturan proporcionales al valor de 6 horas. No se aplican a cargas."><span style="color:var(--text2);font-size:12px">Horas extra por puesto</span>
+        <div><input type="number" min="0" step="0.5" value="${T.hx || 0}" style="width:62px;padding:3px 6px;text-align:center" onchange="factHorasExtra(this.value)">${hxOn ? ` <span style="font-size:11.5px;color:var(--text2)">jornada de ${FACT_HS + T.hx} hs</span>` : ''}</div></div>
+      <div style="width:1px;height:34px;background:var(--border)"></div>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <span style="color:var(--text2);font-size:12px">Verificar contra</span>
         <select onchange="window._facturaDraft.verQ=this.value;window._facturaDraft.verShow='';render()" style="font-size:12px;padding:4px 6px">
@@ -8581,25 +8603,33 @@ function renderFacturaPreviewHTML(d) {
       </div>
       <div style="flex:1"></div>
       <div style="text-align:right"><span style="color:var(--text2);font-size:12px">TOTAL / con IVA</span>
-        <div style="font-size:18px;font-weight:700">${fmt(T.total)} <span style="color:var(--text2);font-weight:500;font-size:13px">/ ${fmt(T.iva)}</span></div></div>
+        <div style="font-size:18px;font-weight:700">${fmt(T.total)} <span style="color:var(--text2);font-weight:500;font-size:13px">/ ${fmt(T.iva)}</span></div>${chkPdf}</div>
     </div>
     <div class="card" style="padding:0;overflow:hidden">
       <table class="tbl"><thead><tr>
         <th style="width:110px">Zona</th><th>Recurso</th><th style="text-align:center">Cantidad</th>
-        <th style="text-align:right">Valor por 6 horas</th><th style="text-align:right">TOTAL</th>
+        <th style="text-align:right">Valor por 6 horas</th>${hxOn ? `<th style="text-align:center">Hs extra</th><th style="text-align:right">Valor por ${hxU.length === 1 ? String(hxU[0]).replace('.', ',') + ' hs' : 'horas'} extra</th>` : ''}<th style="text-align:right">TOTAL</th>
       </tr></thead><tbody>
         ${filasHTML.join('')}
-        <tr style="background:var(--card2);font-weight:700"><td>TOTAL DÍA SHOW</td><td></td><td style="text-align:center">${T.cantTotal}</td><td></td><td style="text-align:right">${fmt(T.total)}</td></tr>
+        <tr style="background:var(--card2);font-weight:700"><td>TOTAL DÍA SHOW</td><td></td><td style="text-align:center">${T.cantTotal}</td><td></td>${hxTd}<td style="text-align:right">${fmt(T.total)}</td></tr>
       </tbody></table>
     </div>`;
 }
-function subFacturaRow(label, cant, total) {
-  return `<tr style="background:#e8f5e8;font-weight:600"><td>${label}</td><td></td><td style="text-align:center">${cant}</td><td></td><td style="text-align:right">${fmt(total)}</td></tr>`;
+function subFacturaRow(label, cant, total, extraTd = '') {
+  return `<tr style="background:#e8f5e8;font-weight:600"><td>${label}</td><td></td><td style="text-align:center">${cant}</td><td></td>${extraTd}<td style="text-align:right">${fmt(total)}</td></tr>`;
 }
 window.editFactura = function(zi, ii, campo, valor) {
   const d = window._facturaDraft; if (!d) return;
   const it = d.secciones[zi]?.items[ii]; if (!it) return;
-  it[campo] = parseInt(valor) || 0;
+  if (campo === 'hx') { const hs = Math.max(0, parseFloat(String(valor).replace(',', '.')) || 0); if (hs) it.hx = hs; else delete it.hx; }
+  else it[campo] = parseInt(valor) || 0;
+  render();
+};
+// Horas extra para todo el pedido de una vez (cargas y renglones sueltos quedan afuera); 0 las quita.
+window.factHorasExtra = function(valor) {
+  const d = window._facturaDraft; if (!d) return;
+  const hs = Math.max(0, parseFloat(String(valor).replace(',', '.')) || 0);
+  d.secciones.forEach(s => s.items.forEach(it => { if (s.zona === 'Personal' || it.extra || catDeRecurso(it.recurso) === 'CARGAS') return; if (hs) it.hx = hs; else delete it.hx; }));
   render();
 };
 
@@ -9282,7 +9312,9 @@ async function factExcelBuffer(d) {
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('Facturación');
     // Estética calcada de la planilla de facturación de SBS (Google Sheets verde)
-    ws.columns = [{ width: 18 }, { width: 32 }, { width: 18 }, { width: 22 }, { width: 23 }, { width: 20 }];
+    // Con horas extra se agrega una columna (E) entre el valor de 6 horas y el total, como en el pedido del Arena.
+    const hxOn = T.hx > 0, hxU = factHxTodos(d), cT = hxOn ? 6 : 5, LT = hxOn ? 'F' : 'E';   // columna del TOTAL
+    ws.columns = [{ width: 18 }, { width: 32 }, { width: 18 }, { width: 22 }, ...(hxOn ? [{ width: 26 }] : []), { width: 23 }, { width: 20 }];
     ws.pageSetup = { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
     const F = 'Poppins', FS = 9;
     const VERDE_TIT = 'FFA8E4BC';   // título
@@ -9305,18 +9337,19 @@ async function factExcelBuffer(d) {
     let showUp = (tShow || '').toUpperCase();
     if (tFecha) showUp = showUp.replace(tFecha, '').replace(/\s*[·-]\s*$/, '').trim();
     const linea2 = [tFecha, showUp].filter(Boolean).join(' - ');
-    ws.mergeCells('A1:E2');
+    ws.mergeCells(`A1:${LT}2`);
     const t = ws.getCell('A1');
     t.value = `PEDIDO STAFF\n${linea2}`;
     t.font = { name: F, size: FS, bold: true };
     t.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
     t.fill = fillOf(VERDE_TIT);
-    for (let c = 1; c <= 5; c++) { ws.getCell(1, c).border = B; ws.getCell(2, c).border = B; }
-    // Encabezado: blanco, solo "Valor por 6 horas" y "TOTAL"
+    for (let c = 1; c <= cT; c++) { ws.getCell(1, c).border = B; ws.getCell(2, c).border = B; }
+    // Encabezado: blanco, solo "Valor por 6 horas" (y el de las horas extra, si hay) y "TOTAL"
     let r = 3;
     put(r, 1, ''); put(r, 2, ''); put(r, 3, '');
     put(r, 4, 'Valor por 6 horas', { bold: true });
-    put(r, 5, 'TOTAL', { bold: true });
+    if (hxOn) put(r, 5, hxU.length === 1 ? `Valor por ${String(hxU[0]).replace('.', ',')} horas extra` : 'Valor por horas extra', { bold: true });
+    put(r, cT, 'TOTAL', { bold: true });
     r++;
     const filasItems = [], filasSub = [];   // para que subtotales y total sean fórmulas
     const fila = (label, it, labelBold = true) => {
@@ -9324,7 +9357,8 @@ async function factExcelBuffer(d) {
       put(r, 2, it.recurso);
       put(r, 3, it.cant || 0);
       put(r, 4, it.valor || 0, { bold: true, fmt: MON });
-      put(r, 5, { formula: `C${r}*D${r}`, result: (it.cant || 0) * (it.valor || 0) }, { bold: true, fmt: MON });
+      if (hxOn) put(r, 5, it.hx ? { formula: `D${r}*${it.hx}/${FACT_HS}`, result: factValorHx(it) } : '', { bold: true, fmt: MON });
+      put(r, cT, { formula: hxOn ? `C${r}*(D${r}+E${r})` : `C${r}*D${r}`, result: factItTotal(it) }, { bold: true, fmt: MON });
       filasItems.push(r); r++;
     };
 
@@ -9343,8 +9377,8 @@ async function factExcelBuffer(d) {
       const desde = filasSub.length ? filasSub[filasSub.length - 1] + 1 : 4, hasta = r - 1;   // filas de este bloque
       const rango = c => hasta >= desde ? `${c}${desde}:${c}${hasta}` : null;
       put(r, 1, 'Subtotal', { bold: true, fill: VERDE_SUB }); put(r, 2, '', { fill: VERDE_SUB });
-      put(r, 3, rango('C') ? { formula: `SUM(${rango('C')})`, result: cant } : cant, { bold: true, fill: VERDE_SUB }); put(r, 4, '', { fill: VERDE_SUB });
-      put(r, 5, rango('E') ? { formula: `SUM(${rango('E')})`, result: tot } : tot, { bold: true, fill: VERDE_SUB, fmt: MON2 });
+      put(r, 3, rango('C') ? { formula: `SUM(${rango('C')})`, result: cant } : cant, { bold: true, fill: VERDE_SUB }); put(r, 4, '', { fill: VERDE_SUB }); if (hxOn) put(r, 5, '', { fill: VERDE_SUB });
+      put(r, cT, rango(LT) ? { formula: `SUM(${rango(LT)})`, result: tot } : tot, { bold: true, fill: VERDE_SUB, fmt: MON2 });
       filasSub.push(r); r++;
     };
     // Zonas regulares + Subtotal
@@ -9363,9 +9397,9 @@ async function factExcelBuffer(d) {
     ws.getCell(r, 2).border = B;
     const filasPers = filasItems.filter(x => x > (filasSub[filasSub.length - 1] || 0));   // renglones de Personal (después del último subtotal)
     const partes = c => [...filasSub.map(x => `${c}${x}`), ...filasPers.map(x => `${c}${x}`)].join(',');
-    put(r, 3, partes('C') ? { formula: `SUM(${partes('C')})`, result: T.cantTotal } : T.cantTotal, { bold: true, fill: VERDE_SUB }); put(r, 4, '', { fill: VERDE_SUB });
-    put(r, 5, partes('E') ? { formula: `SUM(${partes('E')})`, result: T.total } : T.total, { bold: true, fill: VERDE_SUB, fmt: MON2 });
-    put(r, 6, { formula: `ROUND(E${r}*${FACT_IVA},2)`, result: Math.round(T.total * FACT_IVA * 100) / 100 }, { bold: true, fill: VERDE_SUB, fmt: MON2 });
+    put(r, 3, partes('C') ? { formula: `SUM(${partes('C')})`, result: T.cantTotal } : T.cantTotal, { bold: true, fill: VERDE_SUB }); put(r, 4, '', { fill: VERDE_SUB }); if (hxOn) put(r, 5, '', { fill: VERDE_SUB });
+    put(r, cT, partes(LT) ? { formula: `SUM(${partes(LT)})`, result: T.total } : T.total, { bold: true, fill: VERDE_SUB, fmt: MON2 });
+    put(r, cT + 1, { formula: `ROUND(${LT}${r}*${FACT_IVA},2)`, result: Math.round(T.total * FACT_IVA * 100) / 100 }, { bold: true, fill: VERDE_SUB, fmt: MON2 });
 
     const buf = await wb.xlsx.writeBuffer();
     return { buf, tShow, tFecha };
