@@ -9010,11 +9010,11 @@ const publicadoMal = r => !!((r.dr && !r.dr.ok) || (r.mail && !r.mail.ok && !r.m
 function notaPublicar(sube, yaAvisado) { return !sube ? '' : mailActivo() && !yaAvisado ? (mailBorr() ? 'El Excel se sube a Drive y el mail a Administración queda en Borradores de tu Gmail, para que lo revises y lo envíes vos.' : 'El Excel se sube a Drive y se envía el mail a Administración.') : 'El Excel se sube a Drive.'; }
 const subeServ = (tipo, periodo) => driveActivo() && periodo >= (driveCfg().desde || '') && !!servDriveCarpeta(tipo, periodo);
 const subeQuin = q => driveActivo() && quinPeriodo(q) >= (driveCfg().desde || '') && !!quinCarpeta(q);
-const mailBtn = (marca, onclick) => { if (!mailListo()) return '';
+const mailBtn = (marca, onclick, etiqueta = '') => { if (!mailListo()) return '';
   const b = marcaBorr(marca), hacer = mailBorr() ? 'armar otro borrador' : (b ? 'enviarlo desde acá' : 'reenviarlo');
   const titulo = !marca ? (mailBorr() ? 'Armar el mail de aviso a Administración: queda en Borradores de tu Gmail' : 'Enviar el mail de aviso a Administración')
     : b ? `Borrador armado el ${marcaFecha(marca)}: revisalo y envialo desde Gmail. Tocá para ${hacer}` : `Mail enviado el ${marcaFecha(marca)}. Tocá para ${hacer}`;
-  return `<button class="btn btn-sm" title="${titulo}" onclick="${onclick}"><i class="ti ti-mail${!marca ? '' : b ? '-opened' : '-check'}"${marca ? ` style="color:var(--${b ? 'orange' : 'green'})"` : ''}></i></button>`; };
+  return `<button class="btn btn-sm" title="${titulo}" onclick="${onclick}"><i class="ti ti-mail${!marca ? '' : b ? '-opened' : '-check'}"${marca ? ` style="color:var(--${b ? 'orange' : 'green'})"` : ''}></i>${etiqueta ? ' ' + etiqueta : ''}</button>`; };
 function confirmarMail(aviso, ya) {
   const m = mailCfg(), borr = mailBorr(m);
   const antes = !ya ? '' : marcaBorr(ya) ? `Ya se armó un borrador de este mail el ${marcaFecha(ya)}. ` : `Este mail ya se envió el ${marcaFecha(ya)}. `;
@@ -9029,7 +9029,15 @@ window.enviarMailServ = async function(tipo, n) {
   render();
 };
 window.enviarMailQuincena = async function(qId) {
-  const q = APP.quincenas.find(x => x.id === qId), reg = driveReg()['q:' + qId] || {}; if (!mailListo() || !reg.drive) { modalDrive(); return; }
+  const q = APP.quincenas.find(x => x.id === qId), reg = driveReg()['q:' + qId] || {}; if (!q || !mailListo()) { modalDrive(); return; }
+  if (!reg.drive) {   // todavía no se subió desde la app: se sube el Excel y se arma el mail, todo junto
+    const m = mailCfg();
+    if (!confirm(`El Excel de la ${q.nombre} todavía no se subió a Drive desde la app.\n\n¿Subirlo ahora y ${mailBorr(m) ? 'armar el mail? Queda en Borradores de tu Gmail, sin enviarse.' : 'enviar el mail?'}\nSi en la carpeta del mes ya hay un archivo con ese nombre, lo reemplaza.\n\nPara: ${m.para.join(', ')}${m.cc.length ? `\nCon copia: ${m.cc.join(', ')}` : ''}`)) return;
+    loading(true);
+    try { await subirQuincenaDrive(qId); } catch (e) { loading(false); toast('No se pudo subir a Drive: ' + e.message, 'err'); render(); if (/carpeta de Drive/.test(e.message)) modalDrive(); return; }
+    try { const j = await enviarAvisoQuincena(qId); loading(false); toast('Excel subido a Drive. ' + textoMailHecho(j), 'ok'); } catch (e) { loading(false); toast(`El Excel se subió a Drive, pero no se pudo ${mailBorr() ? 'armar' : 'enviar'} el mail: ` + e.message, 'err'); }
+    render(); return;
+  }
   if (!confirmarMail(avisoQuincena(q, reg.drive), reg.mail)) return;
   loading(true);
   try { const j = await enviarAvisoQuincena(qId); loading(false); toast(textoMailHecho(j), 'ok'); } catch (e) { loading(false); toast(`No se pudo ${mailBorr() ? 'armar' : 'enviar'} el mail: ` + e.message, 'err'); }
@@ -9041,12 +9049,12 @@ window.subirQuincenaDriveManual = async function(qId) {
   try { const d = await subirQuincenaDrive(qId); loading(false); toast(`Subida a Drive: ${d.carpeta}`, 'ok'); render(); }
   catch (e) { loading(false); toast('No se pudo subir a Drive: ' + e.message, 'err'); render(); if (/carpeta de Drive/.test(e.message)) modalDrive(); }
 };
-// Botones de una quincena cerrada: acceso al Excel en Drive (o subirlo) y el mail.
+// Botones de una quincena cerrada: acceso al Excel en Drive (o subirlo) y el aviso a Administración, para armarlo cuando se quiera.
 function quincenaDriveBtns(q) {
   if (!q.cerrada || !driveConectado() || !quinCarpeta(q)) return '';
-  const reg = driveReg()['q:' + q.id] || {};
-  return reg.drive?.url ? `<a class="btn btn-sm" href="${esc2(reg.drive.url)}" target="_blank" rel="noopener" title="En Drive: ${esc2(reg.drive.carpeta || '')} / ${esc2(sinXlsx(reg.drive.archivo))}. Abrir"><i class="ti ti-brand-google-drive" style="color:var(--green)"></i></a>${mailBtn(reg.mail, `enviarMailQuincena('${q.id}')`)}`
-    : `<button class="btn btn-sm" title="Subir a Drive" onclick="subirQuincenaDriveManual('${q.id}')"><i class="ti ti-cloud-upload"></i></button>`;
+  const reg = driveReg()['q:' + q.id] || {}, aviso = mailBtn(reg.mail, `enviarMailQuincena('${q.id}')`, 'Avisar a Administración');
+  return (reg.drive?.url ? `<a class="btn btn-sm" href="${esc2(reg.drive.url)}" target="_blank" rel="noopener" title="En Drive: ${esc2(reg.drive.carpeta || '')} / ${esc2(sinXlsx(reg.drive.archivo))}. Abrir"><i class="ti ti-brand-google-drive" style="color:var(--green)"></i></a>`
+    : `<button class="btn btn-sm" title="Subir el Excel a Drive" onclick="subirQuincenaDriveManual('${q.id}')"><i class="ti ti-cloud-upload"></i></button>`) + aviso;
 }
 // Facturación: el aviso sale cuando el usuario lo decide y con las planillas que elija. Vienen marcadas las subidas desde el
 // último aviso, pero se puede volver a avisar cualquiera de las que están en Drive (p. ej. si se borró el borrador).
