@@ -8961,7 +8961,8 @@ function avisoQuincena(q, dr) {
 function avisoFact(facs, carpetaUrl) {
   const ds = facs.map(f => ({ f, d: factDestinoDrive(f), iso: showFechaISO(APP.eventos.find(e => e.id === f.evento_id) || {}) })).sort((a, b) => a.d.n - b.d.n);
   const fechas = ds.map(x => x.iso).filter(Boolean).sort(), dm = iso => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`, a = dm(fechas[0]), b = dm(fechas[fechas.length - 1]);
-  return { asunto: `Facturación – Orientadores | ${a}${a !== b ? ` a ${b}` : ''}`, parrafos: [`Te comparto la carpeta con las planillas de facturación de Orientadores ${ds.length === 1 ? 'del siguiente show' : 'de los siguientes shows'}: ${listaY(ds.map(x => x.d.n))}.`,
+  const dias = [...new Set(fechas.map(iso => +iso.slice(8, 10)))];   // los shows se nombran por el día del mes (9, 11 y 12), no por el número del archivo
+  return { asunto: `Facturación – Orientadores | ${a}${a !== b ? ` a ${b}` : ''}`, parrafos: [`Te comparto la carpeta con las planillas de facturación de Orientadores ${ds.length === 1 ? 'del siguiente show' : 'de los siguientes shows'}: ${listaY(dias)}.`,
     aLink(carpetaUrl, `Facturación ${mesMin(ds[0].d.per)} | Orientadores`), 'Quedo a disposición, saludos.'] };
 }
 // Después de liquidar o cerrar: sube a Drive y, si es la primera vez, avisa. Devuelve cómo le fue a cada cosa.
