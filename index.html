@@ -3311,7 +3311,7 @@ window.agregarPresenteArena = function(evId) {
   const ev = getEvento(evId), fechas = (ev?.fechas || []).slice().sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
   if (!fechas.length) { toast('El show no tiene fechas cargadas', 'err'); return; }
   const posArena = APP.tarifario.filter(t => t.area === 'Movistar Arena' || t.area === 'General');
-  const def = posArena.find(t => /orientador/i.test(t.posicion))?.posicion || posArena[0]?.posicion || '';
+  const def = (posArena.find(t => /^orientador$/i.test(t.posicion.trim())) || posArena.find(t => /orientador/i.test(t.posicion) && !esPosJornadaEspecial(t.posicion)))?.posicion || posArena[0]?.posicion || '';
   showModal(`<div class="modal">
     <div class="modal-t"><i class="ti ti-user-plus"></i> Agregar persona · ${esc2(ev.nombre)}</div>
     <div class="modal-s">Buscala en el padrón por apellido, nombre o CUIL. Si no está, cargala antes en Personal.</div>
@@ -4116,10 +4116,14 @@ window.handleFileCtx = async function(file, evId, fechaId, modo) {
 // `area` (opcional) restringe la búsqueda solo a tarifas de esa área (o "General"), para evitar
 // que se mezclen posiciones del mismo nombre entre áreas distintas (ej: "Orientador" de Ecoparque
 // no debe aplicarse a un evento de Movistar Arena).
+// Posiciones de jornada especial del Arena (p. ej. «Orientador 9hs», para un día de dos funciones): tienen otro valor y solo se
+// asignan a mano. Ningún mapeo automático las elige, así las fechas comunes siempre toman la posición de 6 horas.
+const esPosJornadaEspecial = pos => /\b\d+([.,]\d+)?\s*hs\b/i.test(String(pos || ''));
 function mapToTarifario(secPlanilla, area) {
   if (!APP.tarifario.length) return secPlanilla;
 
-  const universo = area ? APP.tarifario.filter(t => t.area === area || t.area === 'General') : APP.tarifario;
+  const universo = (area ? APP.tarifario.filter(t => t.area === area || t.area === 'General') : APP.tarifario)
+    .filter(t => !(area === 'Movistar Arena' && esPosJornadaEspecial(t.posicion)));
   if (!universo.length) return secPlanilla;
 
   // ── Mejora SOLO para Externos: match exacto ignorando corchetes, espacios, puntos,
@@ -4386,7 +4390,7 @@ function parseDraft(rows, filename, evId, fechaId, modo) {
       const enCapacitacion = !esExternos && /capacit/i.test(subPuesto);
       const posCapacitacion = enCapacitacion
         ? (APP.tarifario.find(t => (t.area === areaParaTarifa || t.area === 'General') && /^orientador$/i.test(t.posicion.trim()))
-          || APP.tarifario.find(t => (t.area === areaParaTarifa || t.area === 'General') && /orientador/i.test(t.posicion)))?.posicion
+          || APP.tarifario.find(t => (t.area === areaParaTarifa || t.area === 'General') && /orientador/i.test(t.posicion) && !esPosJornadaEspecial(t.posicion)))?.posicion
         : null;
       // Externos: un alias aprendido para esta sección combinada gana sobre el mapeo automático.
       // Externos: sin mapeo automático; queda la sección de la planilla tal cual y el valor se asigna a mano
@@ -5578,6 +5582,9 @@ const normRot = t => String(t || '').toUpperCase().replace(/[\s.]/g, '');
 const FACT_ETIQUETAS_ROT = new Set(FACT_ROT_BASE.flatMap(r => [normRot(r), normRot([...r].reverse().join(''))]));
 const esRotulo = t => String(t || '').trim() === String(t || '').trim().toUpperCase() && FACT_ETIQUETAS_ROT.has(normRot(t));   // solo en MAYÚSCULAS (MOL, CAMPO): "Premium Points" u "Orientadores Calle" no son rótulos
 const FACT_IVA = 1.21;
+// Total con IVA, redondeado al centavo. Se calcula en centavos enteros: con totales terminados en ,50 (horas extra) la cuenta
+// directa en decimales puede quedar un centavo abajo de lo que después muestra Excel o Sheets.
+const factIva = t => Math.round(Math.round((t || 0) * 100) * Math.round(FACT_IVA * 100) / 100) / 100;
 const factNum = s => parseInt(String(s).replace(/[^\d]/g, '')) || 0;
 // Horas extra: cuando la jornada es más larga que las 6 horas (p. ej. dos funciones, 9 hs), cada renglón lleva it.hx = horas extra
 // por puesto, que se facturan proporcionales al valor de 6 horas (3 hs extra = medio valor más), igual que en el pedido del Arena.
@@ -5656,7 +5663,7 @@ function factTotales(d) {
   });
   const cantTotal = cantReg + cantPrem + cantPers;
   const total = Math.round((totReg + totPrem + totPers) * 100) / 100;
-  return { cantReg, totReg, cantPrem, totPrem, cantPers, totPers, cantTotal, total, iva: Math.round(total * FACT_IVA * 100) / 100, hx: factHx(d) };
+  return { cantReg, totReg, cantPrem, totPrem, cantPers, totPers, cantTotal, total, iva: factIva(total), hx: factHx(d) };
 }
 
 async function pgFacturacion(el, ac) {
@@ -9414,7 +9421,7 @@ async function factExcelBuffer(d) {
     const partes = c => [...filasSub.map(x => `${c}${x}`), ...filasPers.map(x => `${c}${x}`)].join(',');
     put(r, 3, partes('C') ? { formula: `SUM(${partes('C')})`, result: T.cantTotal } : T.cantTotal, { bold: true, fill: VERDE_SUB }); put(r, 4, '', { fill: VERDE_SUB }); if (hxOn) put(r, 5, '', { fill: VERDE_SUB });
     put(r, cT, partes(LT) ? { formula: `SUM(${partes(LT)})`, result: T.total } : T.total, { bold: true, fill: VERDE_SUB, fmt: MON2 });
-    put(r, cT + 1, { formula: `ROUND(${LT}${r}*${FACT_IVA},2)`, result: Math.round(T.total * FACT_IVA * 100) / 100 }, { bold: true, fill: VERDE_SUB, fmt: MON2 });
+    put(r, cT + 1, { formula: `ROUND(${LT}${r}*${FACT_IVA},2)`, result: factIva(T.total) }, { bold: true, fill: VERDE_SUB, fmt: MON2 });
 
     const buf = await wb.xlsx.writeBuffer();
     return { buf, tShow, tFecha };
