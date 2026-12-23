@@ -4205,12 +4205,24 @@ window.parseDraftConTurno = function(rows, filename, evId, fechaId, modo, esMana
   parseDraft(rows, fnModificado, evId, fechaId, modo);
 };
 
+// ¿La planilla es de Disney On Ice? Solo si el archivo dice «DOI» u «On Ice» (palabras sueltas).
+// «Disney» solo no alcanza: hay otros shows de Disney (p. ej. Disney Celebra) que se liquidan con los valores normales.
+// window._forzarDOI (true / false) lo fija a mano desde el aviso de la importación.
+const pareceDOI = fn => /\bdoi\b|\bon\s*ice\b/.test(String(fn || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[_\-.]+/g, ' '));
+window.cambiarModoDOI = function(siDOI) {
+  const u = window._ultimoParse; if (!u) return;
+  window._forzarDOI = !!siDOI;
+  parseDraft(u.rows, u.filename, u.evId, u.fechaId, u.modo);
+};
 function parseDraft(rows, filename, evId, fechaId, modo) {
   const areaParaTarifa = modo === 'ext' ? 'Externos' : 'Movistar Arena';
+  // Se guarda para poder volver a leerla si el usuario cambia entre Disney On Ice y valores normales
+  if (!window._ultimoParse || window._ultimoParse.rows !== rows) window._forzarDOI = null;
+  window._ultimoParse = { rows, filename, evId, fechaId, modo };
 
-  // ── Detección DOI/Disney ──
+  // ── Detección DOI (Disney On Ice) ──
   const fnLower = (filename||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
-  const esDOI = fnLower.includes('disney') || fnLower.includes('doi') || fnLower.includes('ice') || fnLower.includes('on ice');
+  const esDOI = modo !== 'ext' && (typeof window._forzarDOI === 'boolean' ? window._forzarDOI : pareceDOI(filename));
   const turnoClaro = fnLower.includes('mana') || fnLower.includes('am') || fnLower.includes('turno 1') || fnLower.includes('manana') || fnLower.includes('morning') || fnLower.includes('tarde') || fnLower.includes('pm') || fnLower.includes('turno 2') || fnLower.includes(' tm') || fnLower.includes(' tt');
   const turnoManana = esDOI && (fnLower.includes('mana') || fnLower.includes('am') || fnLower.includes('turno 1') || fnLower.includes('manana') || fnLower.includes('morning') || fnLower.includes(' tm'));
   const turnoTarde  = esDOI && !turnoManana;
@@ -4431,7 +4443,8 @@ function pgVerificar(el, ac) {
       <div class="step-sep"></div>
       <div class="step"><div class="step-num">3</div><span>Confirmar</span></div>
     </div>
-    ${d.esDOI ? `<div class="alert alert-info" style="padding:8px 12px;margin-bottom:10px"><i class="ti ti-building-stadium"></i> <strong>Planilla DOI detectada</strong> — Turno ${d.turnoManana?'mañana':'tarde'} · ${d.esFinde?'Fin de semana':'Día de semana'}. Se aplicaron tarifas DOI automáticamente.</div>` : ''}
+    ${d.esDOI ? `<div class="alert alert-info" style="padding:8px 12px;margin-bottom:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span><i class="ti ti-building-stadium"></i> <strong>Planilla DOI detectada</strong> — Turno ${d.turnoManana?'mañana':'tarde'} · ${d.esFinde?'Fin de semana':'Día de semana'}. Se aplicaron tarifas DOI automáticamente.</span><button class="btn btn-sm" style="margin-left:auto" onclick="cambiarModoDOI(false)">No es Disney On Ice: usar valores normales</button></div>`
+      : d.modo !== 'ext' && /disney/i.test(window._ultimoParse?.filename || '') ? `<div class="alert" style="padding:8px 12px;margin-bottom:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:var(--card2)"><span><i class="ti ti-info-circle"></i> Planilla de Disney liquidada con los <strong>valores normales</strong> del Arena.</span><button class="btn btn-sm" style="margin-left:auto" onclick="cambiarModoDOI(true)">Es Disney On Ice: usar tarifas DOI</button></div>` : ''}
     <div class="card" style="margin-bottom:13px">
       <div style="display:flex;gap:13px;font-size:12.5px;flex-wrap:wrap;margin-bottom:12px">
         <span><strong>${filas.length}</strong> en planilla</span>
