@@ -1130,14 +1130,24 @@ async function pgDB(el) {
   let semPend = 0;
   meses.filter(m => m >= SERV_PLATAFORMA).forEach(m => { const d = servData('cargas', m), L = liqsServ('arena-cargas', m);
     semanasDelMes(m).forEach(w => { if (w.hasta < hoy && d.personas.some(pid => (d.pres[pid] || []).some(f => w.dias.includes(f))) && !L.some(l => l.detalle?.semana === w.n)) semPend++; }); });
-  const mesaPend = meses.filter(m => m >= SERV_PLATAFORMA && m < mesAct && servData('mesa', m).personas.length && !liqsServ('arena-mesa', m).length);
+  // Mesa de entrada es mensual: el mes en curso ya aparece como pendiente en sus últimos 3 días hábiles
+  const cierraMes = m => m < mesAct || (m === mesAct && habilesDe(m).filter(f => f >= hoy).length <= 3);
+  const mesaPend = meses.filter(m => m >= SERV_PLATAFORMA && cierraMes(m) && servData('mesa', m).personas.length && !liqsServ('arena-mesa', m).length);
+  // Liquidado pero sin el mail a Administración (para facturar), desde que se conectó Drive
+  const avisoDesde = (typeof driveCfg === 'function' && driveCfg().desde) || mesAct;
+  const mesaSinAviso = meses.filter(m => m >= SERV_PLATAFORMA && m >= avisoDesde && liqsServ('arena-mesa', m).length && !servMailDe('mesa', m, 0));
+  let semSinAviso = 0;
+  meses.filter(m => m >= SERV_PLATAFORMA && m >= avisoDesde).forEach(m => { const L = liqsServ('arena-cargas', m);
+    semanasDelMes(m).forEach(w => { if (L.some(l => l.detalle?.semana === w.n) && !servMailDe('cargas', m, w.n)) semSinAviso++; }); });
   const quinVenc = (APP.quincenas || []).filter(q => !q.cerrada && q.fecha_fin && q.fecha_fin < hoy);
   const pend = [
     [sinFact.length, `show${sinFact.length !== 1 ? 's' : ''} del Arena sin facturar`, sinFact.slice(0, 4).map(e => e.nombre).join(', '), "go('facturacion')", 'ti-file-invoice'],
     [sinPres.length, `show${sinPres.length !== 1 ? 's' : ''} sin presentes cargados`, sinPres.slice(0, 4).map(e => e.nombre).join(', '), "go('arena')", 'ti-users'],
     [cargasPend.length, `show${cargasPend.length !== 1 ? 's' : ''} sin presentes de cargas`, cargasPend.slice(0, 4).map(e => e.nombre).join(', '), "go('cargas')", 'ti-truck'],
     [semPend, `semana${semPend !== 1 ? 's' : ''} de cargas terminada${semPend !== 1 ? 's' : ''} sin liquidar`, '', "go('cargas')", 'ti-calendar-week'],
-    [mesaPend.length, `mes${mesaPend.length !== 1 ? 'es' : ''} de mesa de entrada sin liquidar`, mesaPend.map(m => mesLabel(m)).join(', '), "go('mesa')", 'ti-id-badge'],
+    [mesaPend.length, `mes${mesaPend.length !== 1 ? 'es' : ''} de mesa de entrada sin liquidar ni facturar`, mesaPend.map(m => mesLabel(m) + (m === mesAct ? ` (termina el ${fd(diasDelMes(m).slice(-1)[0]).slice(0, 5)})` : '')).join(', '), "go('mesa')", 'ti-id-badge'],
+    [mesaSinAviso.length, `mes${mesaSinAviso.length !== 1 ? 'es' : ''} de mesa de entrada liquidado${mesaSinAviso.length !== 1 ? 's' : ''} sin avisar a Administración`, mesaSinAviso.map(m => mesLabel(m)).join(', '), "go('mesa')", 'ti-mail'],
+    [semSinAviso, `semana${semSinAviso !== 1 ? 's' : ''} de cargas liquidada${semSinAviso !== 1 ? 's' : ''} sin avisar a Administración`, '', "go('cargas')", 'ti-mail'],
     [quinVenc.length, `quincena${quinVenc.length !== 1 ? 's' : ''} ya terminada${quinVenc.length !== 1 ? 's' : ''} sin cerrar`, quinVenc.map(q => q.nombre).join(', '), "go('arena')", 'ti-lock-open'],
   ].filter(x => x[0]);
   // ── Por pagar: liquidaciones aprobadas, por área (neto) ──
