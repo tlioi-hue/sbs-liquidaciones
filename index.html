@@ -5924,7 +5924,10 @@ function serviciosMes(periodo, { proyeccion = false } = {}) {
              origen: o.venta != null || o.sueldo != null ? 'ajustado' : (tm?.origen || 'cargado') };
   }).filter(Boolean);
 }
-function tarConfig() { const c = (APP.tarArena || []).find(x => x.periodo === 'config'); return { aumento: 2, ...(c?.filas || {}) }; }
+function tarConfig() { const c = (APP.tarArena || []).find(x => x.periodo === 'config'); return { aumento: 2, sinAumento: [], ...(c?.filas || {}) }; }
+// Meses marcados como "provisorio": usan los valores del mes anterior tal cual, sin el aumento mensual (p. ej. cuando la paritaria todavía no está)
+const mesProvisorio = periodo => (tarConfig().sinAumento || []).includes(periodo);
+const mesAnt = m => { const [y, mm] = m.split('-').map(Number); return mm === 1 ? `${y - 1}-12` : `${y}-${String(mm - 1).padStart(2, '0')}`; };
 const mesesEntre = (a, b) => { const [y1, m1] = a.split('-').map(Number), [y2, m2] = b.split('-').map(Number); return (y2 - y1) * 12 + (m2 - m1); };
 // Tarifa de un mes: la cargada, o la última anterior con el aumento mensual aplicado por cada mes de diferencia
 // Tarifario mensual (Proyecciones), casillero por casillero:
@@ -5952,8 +5955,18 @@ function getTarifaMes(periodo, { sinPropio = false } = {}) {
     (filas[c] = filas[c] || {})[k] = n ? Math.round(x.v * Math.pow(1 + a, n)) : x.v;
     if (propios[c]?.[k]) nProp++; else if (n && (!desde || x.periodo > desde)) { desde = x.periodo; nMeses = n; } });
   const origen = nProp === claves.length ? 'cargado' : nProp ? 'parcial' : 'estimado';
+  if (mesProvisorio(periodo) && origen !== 'cargado') {   // provisorio: lo que no está cargado en el mes sale del mes anterior, sin aumento
+    const ant = getTarifaMes(mesAnt(periodo));
+    if (ant) {
+      const f2 = JSON.parse(JSON.stringify(ant.filas));
+      Object.entries(propios).forEach(([c, ks]) => Object.keys(ks).forEach(k => { (f2[c] = f2[c] || {})[k] = filas[c][k]; }));
+      return { filas: f2, origen: 'provisorio', propios, nPropios: nProp, desde: mesAnt(periodo), meses: 1, aumento: 0, provisorio: true };
+    }
+  }
   return { filas, origen, propios, nPropios: nProp, desde: desde || periodo, meses: nMeses, aumento: tarConfig().aumento };
 }
+// Texto corto del origen de los valores de un mes (para notas y avisos)
+const txtProvisorio = tm => `valores de ${mesLabel(tm.desde).toLowerCase()}, provisorios y sin aumento`;
 const tarMesConPropios = m => { const t = getTarifaMes(m); return !!t && t.nPropios > 0; };
 // Pedido de un show agrupado por renglón del tarifario: { CAT: cantidad }
 function pedidoPorCat(facsShow) {
@@ -6807,6 +6820,7 @@ async function htmlProyeccion(meses) {
   const refs = refsDisponibles();
   const tarTxt = !P.tar ? `<div class="alert alert-warn"><i class="ti ti-alert-triangle"></i> No hay tarifario cargado para ${mesLabel(S_PROY.mes).toLowerCase()} ni para meses anteriores. Cargalo en la pestaña <strong>Tarifario mensual</strong>.</div>`
     : P.tar.origen === 'cargado' ? `<div class="nota-proy ok"><i class="ti ti-check"></i> Tarifario de ${mesLabel(S_PROY.mes).toLowerCase()}: cargado.</div>`
+    : P.tar.origen === 'provisorio' ? `<div class="nota-proy"><i class="ti ti-info-circle"></i> Tarifario de ${mesLabel(S_PROY.mes).toLowerCase()} provisorio: ${txtProvisorio(P.tar)}${P.tar.nPropios ? ` (salvo ${P.tar.nPropios} valor${P.tar.nPropios !== 1 ? 'es' : ''} cargado${P.tar.nPropios !== 1 ? 's' : ''})` : ''}. El mensaje a los socios lo aclara. Cuando tengas los valores confirmados, cargalos en <a href="#" onclick="S_PROY.tab='tar';S_PROY.tarMes='${S_PROY.mes}';render();return false">Tarifario mensual</a>.</div>`
     : P.tar.origen === 'parcial' ? `<div class="nota-proy"><i class="ti ti-info-circle"></i> Tarifario de ${mesLabel(S_PROY.mes).toLowerCase()}: ${P.tar.nPropios} valor${P.tar.nPropios !== 1 ? 'es' : ''} cargado${P.tar.nPropios !== 1 ? 's' : ''}; el resto estimado desde ${mesLabel(P.tar.desde).toLowerCase()} + ${String(P.tar.aumento).replace('.', ',')}% por mes.</div>`
     : `<div class="nota-proy"><i class="ti ti-info-circle"></i> Tarifario de ${mesLabel(S_PROY.mes).toLowerCase()} estimado: ${mesLabel(P.tar.desde).toLowerCase()} + ${String(P.tar.aumento).replace('.', ',')}% por mes. Cuando tengas los valores de paritarias, cargalos en <a href="#" onclick="S_PROY.tab='tar';S_PROY.tarMes='${S_PROY.mes}';render();return false">Tarifario mensual</a>.</div>`;
   const kpi = (l, v, s, c) => `<div class="metric"><div class="metric-l">${l}</div><div class="metric-v" style="font-size:18px${c ? ';color:' + c : ''}">${v}</div><div class="metric-s">${s}</div></div>`;
@@ -7023,6 +7037,7 @@ function htmlTarifario() {
   const cargasPct = (E.cargas || []).reduce((a, c) => a + (+c.pct || 0), 0);
   const estado = est?.origen === 'cargado' ? '<span class="badge bs">Cargado</span>'
     : est?.origen === 'parcial' ? `<span class="badge bi">Parcial: ${est.nPropios} valor${est.nPropios !== 1 ? 'es' : ''} cargado${est.nPropios !== 1 ? 's' : ''}, el resto estimado</span>`
+    : est?.origen === 'provisorio' ? `<span class="badge bw">Provisorio: ${txtProvisorio(est)}</span>`
     : est ? `<span class="badge bi">Estimado desde ${mesLabel(est.desde).toLowerCase()} + ${String(est.aumento).replace('.', ',')}%/mes</span>` : '<span class="badge bw">Sin valores</span>';
   const efectivo = (c, k) => D.filas[c]?.[k] ?? ref?.filas?.[c]?.[k] ?? null;   // lo cargado o, si no, la estimación
   const inp = (c, k) => { const propio = D.filas[c]?.[k] != null, e = ref?.filas?.[c]?.[k];
@@ -7052,6 +7067,10 @@ function htmlTarifario() {
           <td style="text-align:right;color:${v.venta && v.sueldo ? (dif >= 0 ? '#1a7a3e' : '#b45309') : 'var(--text2)'}">${v.venta && v.sueldo ? fmt(dif) : '—'}</td></tr>`; }).join('')}</tbody></table>
     </div>
     <div class="card" style="margin-top:12px;padding:12px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <label style="display:flex;gap:8px;align-items:center;cursor:pointer;font-size:13px"><input type="checkbox" style="width:auto" ${mesProvisorio(S_PROY.tarMes) ? 'checked' : ''} onchange="toggleMesProvisorio('${S_PROY.tarMes}',this.checked)">
+        <span><strong>Provisorio:</strong> usar en ${mesLabel(S_PROY.tarMes).toLowerCase()} los valores de ${mesLabel(mesAnt(S_PROY.tarMes)).toLowerCase()}, sin aumento <span style="color:var(--text2);font-size:12px">· mientras no estén los valores confirmados; la proyección y el mensaje a los socios lo aclaran</span></span></label>
+    </div>
+    <div class="card" style="margin-top:12px;padding:12px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
       <strong style="font-size:13px">Aumento mensual para los meses sin cargar:</strong>
       <input type="number" step="0.1" min="0" value="${cfg.aumento}" style="width:70px;text-align:center" onchange="guardarAumento(this.value)"> <span style="font-size:13px">%</span>
       <span style="font-size:12px;color:var(--text2)">Se aplica sobre el último valor cargado de cada renglón, mes a mes. Los casilleros vacíos muestran en gris la estimación: escribí el valor real solo donde lo tengas.</span>
@@ -7059,6 +7078,14 @@ function htmlTarifario() {
     <div style="color:var(--text2);font-size:11.5px;margin-top:8px">Solo renglones del Movistar Arena (sin gastronomía). "Pegar desde la planilla": copiá en Google Sheets el bloque de un mes (Sueldo neto, Carga horaria, Venta x día, Venta x hora, Carga horaria FC), con o sin la columna de nombres, y pegalo.</div>`;
 }
 window.editTar = function(c, k, v) { const D = S_PROY.tarDraft; D.filas[c] = { ...(D.filas[c] || {}), [k]: v === '' ? null : Math.round(+v) }; D.cambiado = true; render(); };
+window.toggleMesProvisorio = async function(periodo, on) {
+  const cfg = tarConfig(), lista = new Set(cfg.sinAumento || []); on ? lista.add(periodo) : lista.delete(periodo);
+  loading(true);
+  const { error } = await sb.from('tarifario_arena').upsert({ periodo: 'config', filas: { ...cfg, sinAumento: [...lista].sort() }, updated_at: new Date().toISOString() });
+  loading(false);
+  if (error) { toast('No se pudo guardar: ' + error.message, 'err'); return; }
+  await fetchAll(); S_PROY.tarDraft = null; toast(on ? `${mesLabel(periodo)}: valores de ${mesLabel(mesAnt(periodo)).toLowerCase()}, provisorios y sin aumento` : `${mesLabel(periodo)}: vuelve a la estimación con aumento`, 'ok'); render();
+};
 window.guardarAumento = async function(v) {
   const aum = parseFloat(String(v).replace(',', '.')); if (isNaN(aum)) return;
   loading(true);
@@ -7216,7 +7243,7 @@ async function pgServicios(el, ac) {
 const svKpi = (l, v, sub, cls = '') => `<div class="sv-kpi ${cls}"><span>${l}</span><b>${v}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
 function origenTar(periodo) {
   const tm = getTarifaMes(periodo);
-  const txt = !tm ? '<span style="color:#b45309">sin tarifario</span>' : tm.origen === 'cargado' ? 'tarifario del mes' : `estimado (${mesLabel(tm.desde).split(' ')[0].toLowerCase()} + ${String(tm.aumento).replace('.', ',')}%)`;
+  const txt = !tm ? '<span style="color:#b45309">sin tarifario</span>' : tm.origen === 'cargado' ? 'tarifario del mes' : tm.origen === 'provisorio' ? `provisorio (${mesLabel(tm.desde).split(' ')[0].toLowerCase()}, sin aumento)` : `estimado (${mesLabel(tm.desde).split(' ')[0].toLowerCase()} + ${String(tm.aumento).replace('.', ',')}%)`;
   return `${txt} · <a href="#" onclick="S_PROY.tab='tar';S_PROY.tarMes='${periodo}';S_PROY.tarDraft=null;go('proyecciones');return false">actualizar</a>`;
 }
 
@@ -7388,7 +7415,7 @@ window.traerEquipo = async function(tipo, periodo) {
 };
 function valoresMes(tipo, periodo) {
   const tm = getTarifaMes(periodo), t = tm?.filas || {};
-  const origen = !tm ? '<span style="color:#b45309">sin tarifario cargado</span>' : tm.origen === 'cargado' ? `tarifario de ${mesLabel(periodo).toLowerCase()}` : `estimado: ${mesLabel(tm.desde).toLowerCase()} + ${String(tm.aumento).replace('.', ',')}% por mes`;
+  const origen = !tm ? '<span style="color:#b45309">sin tarifario cargado</span>' : tm.origen === 'cargado' ? `tarifario de ${mesLabel(periodo).toLowerCase()}` : tm.origen === 'provisorio' ? `provisorio: ${txtProvisorio(tm)}` : `estimado: ${mesLabel(tm.desde).toLowerCase()} + ${String(tm.aumento).replace('.', ',')}% por mes`;
   const val = tipo === 'cargas'
     ? `Sueldo neto por jornada: <strong>${fmt(t.CARGAS?.sueldo || 0)}</strong> · Venta por carga en el pedido: <strong>${fmt(t.CARGAS?.venta || 0)}</strong>`
     : `Venta mensual: <strong>${fmt(t['MESA DE ENTRADA']?.venta || 0)}</strong> · Sueldo mensual neto: <strong>${fmt(t['MESA DE ENTRADA']?.sueldo || 0)}</strong>`;
@@ -8027,12 +8054,14 @@ async function contextoMailInforme(tipo, periodo) {
 // Números de una proyección publicada, para el mail
 function datosProyMail(d, periodo) {
   const T = d?.T || {};
-  return { mes: mesLabel(periodo).split(' ')[0].toLowerCase(), shows: (d?.shows || []).length, ing: T.ingresos || 0, egr: T.egresos || 0, neto: T.neto || 0 };
+  return { mes: mesLabel(periodo).split(' ')[0].toLowerCase(), shows: (d?.shows || []).length, ing: T.ingresos || 0, egr: T.egresos || 0, neto: T.neto || 0,
+    provDe: d?.tar?.provisorio ? (d.tar.desdeLabel || mesLabel(d.tar.desde)).toLowerCase() : null };
 }
 // Renglones de la proyección en el mail: los números estimados y el link al detalle
 function lineasProyMail(proy) {
   const pct = proy.ing ? ` (${Math.round(proy.neto / proy.ing * 100)}% de las ventas estimadas)` : '';
-  return [`Shows: ${proy.shows}`,
+  return [...(proy.provDe ? [`Tener en cuenta que, como todavía no están confirmados los valores de ${proy.mes}, la proyección está hecha con los valores de ${proy.provDe}, en forma provisoria y sin aplicar ningún porcentaje de aumento.`, ''] : []),
+    `Shows: ${proy.shows}`,
     `Ventas estimadas (sin IVA): ${fmt(proy.ing)}`,
     `Egresos estimados (personal, cargas sociales e impuestos): ${fmt(proy.egr)}`,
     `Resultado neto estimado (después de Ganancias): ${fmt(proy.neto)}${pct}`, '',
@@ -8210,7 +8239,7 @@ function buildProyInforme(periodo) {
   return { v: 2, tipo: 'proy', periodo, titulo: `Proyección ${mesLabel(periodo)} · Movistar Arena`, periodoLabel: mesLabel(periodo), generado: new Date().toISOString(), estructura: E,
     sup: { puestos: num(sup.puestos) ? +sup.puestos : H.sala, puestosProm: !num(sup.puestos), cargas: num(sup.cargas) ? +sup.cargas : 2, coord: num(sup.coord) ? +sup.coord : 1,
            backups: num(sup.backups) ? +sup.backups : 2, backupsProm: false, nRefs: H.n },
-    tar: P.tar ? { origen: P.tar.origen, desde: P.tar.desde, desdeLabel: mesLabel(P.tar.desde), aumento: P.tar.aumento, nPropios: P.tar.nPropios || 0 } : null,
+    tar: P.tar ? { origen: P.tar.origen, desde: P.tar.desde, desdeLabel: mesLabel(P.tar.desde), aumento: P.tar.aumento, nPropios: P.tar.nPropios || 0, provisorio: !!P.tar.provisorio } : null,
     shows, servicios, otros, sinCalcular: P.filas.filter(f => f.error).map(f => f.ev.nombre),
     T: { ingresos: Math.round(P.T.ingresos), egresos: Math.round(P.T.egresos), neto: Math.round(P.T.neto) }, reales: P.reales, proyectados: P.proyectados,
     extra: (() => { const X = extraProy(P); return { backups: X.bk, coord: X.co, pctCargas: pctCargasSoc() }; })() };
@@ -8929,7 +8958,7 @@ function quinSinDrive() {
 // con el texto de siempre y el link al archivo de Drive. Los destinatarios y el saludo se guardan en la base, no acá.
 // Cargas, mesa de entrada y quincenas avisan solos la primera vez; el de facturación se manda a mano, por tanda.
 // Por defecto el mail no se envía: queda en Borradores del Gmail del usuario, que lo revisa y lo manda (mail.borrador).
-const mailCfg = () => ({ activo: true, borrador: true, para: [], cc: [], saludo: 'Hola, cómo andás.', firma: '', ...(driveCfg().mail || {}) });
+const mailCfg = () => ({ activo: true, borrador: true, para: [], cc: [], saludo: 'Hola, cómo andás.', firma: '', mesaResp: 'Fede Segovia', ...(driveCfg().mail || {}) });   // mesaResp: responsable de mesa de entrada del Arena (va en el mail de mesa)
 const mailBorr = (m = mailCfg()) => m.borrador !== false;
 // Marca de aviso hecho: la fecha; con «b:» adelante si quedó como borrador (la app no sabe si después se envió).
 const marcaMail = j => (j?.borrador ? 'b:' : '') + new Date().toISOString();
@@ -8981,7 +9010,8 @@ function avisoCargas(periodo, n, dr) {
   return { asunto: `Liquidación Stagehands - Semana ${rango}`, parrafos: [`Comparto la liquidación del personal de Cargas correspondiente a la semana ${n} de ${mes} (${rango}).`, aLink(dr.url, `Liquidación Cargas @ Semana ${n} de ${mes}`), 'Quedo a disposición, saludos.'] };
 }
 function avisoMesa(periodo, dr) {
-  const mes = mesMin(periodo), nombres = servData('mesa', periodo).personas.map(pid => { const p = persDe(pid); return p ? `${p.nombre} ${p.apellido}`.replace(/\s+/g, ' ').trim() : ''; }).filter(Boolean);
+  const mes = mesMin(periodo), resp = (mailCfg().mesaResp || '').trim();
+  const nombres = resp ? [resp] : servData('mesa', periodo).personas.map(pid => { const p = persDe(pid); return p ? `${p.nombre} ${p.apellido}`.replace(/\s+/g, ' ').trim() : ''; }).filter(Boolean);   // si no hay responsable cargado, van los nombres del equipo
   return { asunto: 'Facturación y liquidación – Mesa de Entrada | Movistar Arena', parrafos: [`Envío el detalle de la facturación y la liquidación correspondiente al servicio de Mesa de Entrada del mes de ${mes} en Movistar Arena.`,
     `Tener en cuenta que están <strong>realizadas con los valores de ${mes}</strong>.`, ...(nombres.length ? [`<strong>- Mesa de Entrada (${esc2(listaY(nombres))})</strong>`] : []), aLink(dr.url, sinXlsx(dr.archivo)), 'Cualquier cosa, lo vemos. Abrazo.'] };
 }
@@ -9212,7 +9242,8 @@ window.modalDrive = function() {
       <input id="dr-cc" value="${esc2(mc.cc.join(', '))}" autocomplete="off" spellcheck="false">
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px">
         <div><label class="fl">Saludo</label><input id="dr-saludo" value="${esc2(mc.saludo)}" autocomplete="off"></div>
-        <div><label class="fl">Texto al pie <span style="font-weight:400">· opcional; la firma es la de tu Gmail</span></label><input id="dr-firma" value="${esc2(mc.firma)}" autocomplete="off"></div></div>
+        <div><label class="fl">Texto al pie <span style="font-weight:400">· opcional; la firma es la de tu Gmail</span></label><input id="dr-firma" value="${esc2(mc.firma)}" autocomplete="off"></div>
+        <div><label class="fl">Responsable de mesa de entrada (Arena) <span style="font-weight:400">· va en el mail de mesa</span></label><input id="dr-mesa-resp" value="${esc2(mc.mesaResp || '')}" placeholder="vacío: el nombre de quien trabajó" autocomplete="off"></div></div>
       <div style="display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:10px;font-size:13px">
         <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="dr-mail-borrador" style="width:auto" ${mc.borrador === false ? '' : 'checked'}> Dejarlos en Borradores de Gmail, sin enviar (los reviso y los envío yo)</label>
         <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="dr-mail-activo" style="width:auto" ${mc.activo === false ? '' : 'checked'}> Armarlos solos al liquidar o cerrar (si no, quedan los botones para hacerlo a mano)</label>
@@ -9240,7 +9271,7 @@ function leerDriveForm() {
   const mails = id => $v(id).split(/[\s,;]+/).map(x => x.trim().toLowerCase()).filter(Boolean), para = mails('dr-para'), cc = mails('dr-cc');
   const malM = [...para, ...cc].filter(x => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
   if (malM.length) return { error: `No parece una casilla de mail: ${malM.join(', ')}.` };
-  const mail = { ...(c.mail || {}), para, cc, saludo: $v('dr-saludo'), firma: $v('dr-firma'), activo: !!document.getElementById('dr-mail-activo')?.checked, borrador: !!document.getElementById('dr-mail-borrador')?.checked };
+  const mail = { ...(c.mail || {}), para, cc, saludo: $v('dr-saludo'), firma: $v('dr-firma'), mesaResp: $v('dr-mesa-resp'), activo: !!document.getElementById('dr-mail-activo')?.checked, borrador: !!document.getElementById('dr-mail-borrador')?.checked };
   return { cfg: { ...c, url, clave: m ? m[0] : c.clave || '', ...carp, activo: !!document.getElementById('dr-activo')?.checked, desde: $v('dr-desde') || c.desde || mesActual(), mail } };
 }
 const drMsg = (t, tipo) => { const b = document.getElementById('dr-res'); if (b) b.innerHTML = `<span style="color:var(--${tipo === 'err' ? 'red' : tipo === 'ok' ? 'green' : 'text2'})">${t}</span>`; };
