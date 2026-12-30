@@ -1041,7 +1041,7 @@ function chipClaseArea(area) {
   if (area === 'Externos') return 'chip-ext';
   if (area === 'Movistar Arena') return 'chip-arena';
   if (area === 'Campo de Polo') return 'chip-polo';
-  if (area === 'Teatro Colón') return 'chip-colon';
+  if (area === 'Teatro Colón' || area === 'Fábrica Colón') return 'chip-colon';
   if (area === 'Teatro San Martín') return 'chip-sanmartin';
   if (area === 'Mafalda Inmersiva') return 'chip-mafalda';
   if (area === 'Ecoparque') return 'chip-eco';
@@ -1240,7 +1240,7 @@ function gColumnas(meses) {   // meses: [{label, fact, costo, dif}]
     <div class="g-ley"><span><i style="background:${G_COL.fact}"></i>Facturado</span><span><i style="background:${G_COL.costo}"></i>Costo real</span><span style="margin-left:auto">% = margen</span></div>`;
 }
 // Mismos colores que las etiquetas de cada área (chips), en un tono medio para que se lean en los gráficos
-const COL_AREAS = { 'Movistar Arena': '#2f5b9e', 'Externos': '#c9842a', 'Ecoparque': '#2f8a4c', 'Teatro Colón': '#7a4fc0', 'Campo de Polo': '#b83a7a', 'Teatro San Martín': '#1f8a7e', 'Mafalda Inmersiva': '#b04a3a', 'Servicios Fijos': '#6b6b6b' };
+const COL_AREAS = { 'Movistar Arena': '#2f5b9e', 'Externos': '#c9842a', 'Ecoparque': '#2f8a4c', 'Teatro Colón': '#7a4fc0', 'Fábrica Colón': '#9a6fd8', 'Campo de Polo': '#b83a7a', 'Teatro San Martín': '#1f8a7e', 'Mafalda Inmersiva': '#b04a3a', 'Servicios Fijos': '#6b6b6b' };
 function graficosDB(mes) {
   const per = mes || null, A = fvlPorArea(per), D = datosDB(mes);
   const pag = [{ nombre: 'Movistar Arena', v: A.tot.neto, color: COL_AREAS['Movistar Arena'] }, { nombre: 'Externos', v: D.tE.neto, color: COL_AREAS.Externos },
@@ -1313,7 +1313,7 @@ async function pgPersonal(el, ac) {
 
 const S_PERS = { area: '', falta: '', q: '' };
 const areaPersona = p => p.area === 'Servicios Fijos' ? (LUGARES_FIJOS.find(l => l.id === p.lugar_fijo)?.nombre || 'Servicios Fijos') : (p.area || 'Sin área');
-const ORDEN_AREAS = ['Movistar Arena', 'Externos', 'Ecoparque', 'Teatro Colón', 'Teatro San Martín', 'Campo de Polo', 'Mafalda Inmersiva', 'Servicios Fijos', 'General'];
+const ORDEN_AREAS = ['Movistar Arena', 'Externos', 'Ecoparque', 'Fábrica Colón', 'Teatro Colón', 'Teatro San Martín', 'Campo de Polo', 'Mafalda Inmersiva', 'Servicios Fijos', 'General'];
 const ordenArea = a => { const i = ORDEN_AREAS.indexOf(a); return i < 0 ? 99 : i; };
 function renderPersonalUI(el) {
   const todas = APP.personal || [];
@@ -1880,6 +1880,7 @@ window.modalTarifa = function(id) {
         <option value="Externos"      ${t?.area==='Externos'?'selected':''}>Externos</option>
         <option value="Movistar Arena" ${t?.area==='Movistar Arena'?'selected':''}>Movistar Arena</option>
         <option value="Ecoparque"     ${t?.area==='Ecoparque'?'selected':''}>Ecoparque</option>
+        <option value="Fábrica Colón" ${t?.area==='Fábrica Colón'?'selected':''}>Fábrica Colón</option>
         <option value="Teatro Colón"  ${t?.area==='Teatro Colón'?'selected':''}>Teatro Colón</option>
         <option value="Campo de Polo" ${t?.area==='Campo de Polo'?'selected':''}>Campo de Polo</option>
         <option value="Teatro San Martín" ${t?.area==='Teatro San Martín'?'selected':''}>Teatro San Martín</option>
@@ -1890,8 +1891,8 @@ window.modalTarifa = function(id) {
     <div class="fg"><label class="fl">Monto por jornada ($) *</label>
       <input id="tm" type="number" min="0" step="1" value="${t?.monto||''}" placeholder="Ej: 15000">
     </div>
-    <div id="avisoColon" style="display:${t?.area==='Teatro Colón'?'block':'none'}">
-      <div class="alert alert-info" style="padding:8px 12px;font-size:11.5px"><i class="ti ti-info-circle"></i> Para Teatro Colón, cargá una posición por cada duración de jornada, ej: "Boletero [Jornada 6 hs.]" y "Boletero [Jornada 8 hs.]".</div>
+    <div id="avisoColon" style="display:${/^(Teatro|Fábrica) Colón$/.test(t?.area||'')?'block':'none'}">
+      <div class="alert alert-info" style="padding:8px 12px;font-size:11.5px"><i class="ti ti-info-circle"></i> Para Teatro Colón y Fábrica Colón, cargá una posición por cada duración de jornada, ej: "Boletero [Jornada 6 hs.]" y "Boletero [Jornada 8 hs.]".</div>
     </div>
     <div class="modal-f">
       <button class="btn" onclick="closeModal()">Cancelar</button>
@@ -1903,7 +1904,7 @@ window.modalTarifa = function(id) {
 window.toggleMontoFinde = function() {
   const area = $v('ta');
   const fg = document.getElementById('avisoColon');
-  if (fg) fg.style.display = area === 'Teatro Colón' ? 'block' : 'none';
+  if (fg) fg.style.display = /^(Teatro|Fábrica) Colón$/.test(area) ? 'block' : 'none';
 };
 
 window.saveTarifa = async function(id) {
@@ -5325,11 +5326,12 @@ window.reemplazarCBU = async function() {
   document.getElementById('cbu-preview').insertAdjacentHTML('afterbegin', `<div class="alert ${fallas.length ? 'alert-warn' : 'alert-ok'}" style="margin-bottom:10px"><i class="ti ti-check-circle"></i> ${ok} CBU reemplazado${ok !== 1 ? 's' : ''}.${fallas.length ? ` No se pudieron guardar: ${fallas.join(', ')}.` : ''} Volvé a subir el Excel para verificar.</div>`);
 };
 // ══════════════════════════════════════════════
-// SERVICIOS FIJOS — Teatro Colón, Campo de Polo, Mafalda Inmersiva (Ecoparque hasta octubre de 2026, Teatro San Martín hasta septiembre)
+// SERVICIOS FIJOS — Fábrica Colón, Teatro Colón, Campo de Polo, Mafalda Inmersiva (Ecoparque hasta octubre de 2026, Teatro San Martín hasta septiembre)
 // ══════════════════════════════════════════════
 const LUGARES_FIJOS = [
   { id: 'ecoparque',     nombre: 'Ecoparque',       posiciones: ['Orientador', 'Supervisor'], hasta: '2026-10' },   // servicio terminado: vigente hasta octubre de 2026
-  { id: 'teatro-colon',  nombre: 'Teatro Colón',    posiciones: ['Boletero', 'Supervisor'] },
+  { id: 'teatro-colon',  nombre: 'Fábrica Colón',   posiciones: ['Boletero', 'Supervisor'] },   // hasta nov 2026 figuraba como "Teatro Colón": era Fábrica Colón (el id queda para no tocar lo liquidado)
+  { id: 'colon-teatro',  nombre: 'Teatro Colón',    posiciones: ['Boletero'], desde: '2026-12' },   // Teatro Colón (temporada de abonos), servicio aparte desde diciembre de 2026
   { id: 'campo-de-polo', nombre: 'Campo de Polo',   posiciones: ['Franquero'] },
   { id: 'teatro-san-martin', nombre: 'Teatro San Martín', posiciones: ['Boletero'], hasta: '2026-09' },   // servicio terminado: vigente hasta septiembre de 2026
   { id: 'mafalda-inmersiva', nombre: 'Mafalda Inmersiva', posiciones: ['Boletero'], desde: '2026-10' },   // servicio nuevo: vigente desde octubre de 2026, una sola jornada
@@ -5343,7 +5345,7 @@ const lugaresFijosMes = mes => LUGARES_FIJOS.filter(l => lugarVigente(l, mesYM(m
 // Para estos, la verificación/liquidación muestra dos columnas (6hs y 8hs), el dropdown
 // de posición usa la posición BASE (sin el sufijo "[Jornada X hs.]") y el subtotal se cobra
 // con las variantes "[Jornada 6 hs.]" y "[Jornada 8 hs.]" del tarifario.
-function usaJornada8(lugarId) { return lugarId === 'teatro-colon' || lugarId === 'campo-de-polo' || lugarId === 'teatro-san-martin'; }
+function usaJornada8(lugarId) { return lugarId === 'teatro-colon' || lugarId === 'colon-teatro' || lugarId === 'campo-de-polo' || lugarId === 'teatro-san-martin'; }
 
 // Lugares que muestran las jornadas en DOS columnas, una por posición (en vez de un dropdown de
 // posición + una sola columna). Cada persona va en la columna de la posición que trae la planilla.
@@ -5351,8 +5353,8 @@ function dosPuestos(lugarId) { return lugarId === 'ecoparque' ? ['Orientador', '
 // Igual que dosPuestos pero a partir del nombre de área (para el cálculo de subtotal, que recibe área).
 function dosPuestosArea(area) { const l = LUGARES_FIJOS.find(x => x.nombre === area); return l ? dosPuestos(l.id) : null; }
 // Algunos lugares se cobran con el tarifario de OTRA área (comparten tarifas).
-// Ej: Teatro San Martín usa las tarifas cargadas en Teatro Colón.
-const ALIAS_TARIFARIO = { 'Teatro San Martín': 'Teatro Colón' };
+// Ej: Teatro San Martín usa las tarifas cargadas en Fábrica Colón.
+const ALIAS_TARIFARIO = { 'Teatro San Martín': 'Fábrica Colón' };   // (las tarifas que usaba San Martín eran las del área Colón de entonces, hoy Fábrica Colón)
 function areaParaTarifa(area) { return ALIAS_TARIFARIO[area] || area; }
 
 // Etiquetas de las dos columnas de jornadas de un lugar (o null si usa una sola).
@@ -5506,7 +5508,7 @@ function renderMesFijo(mes, isRRHH) {
       ${totalMes ? `<button class="btn btn-sm" onclick="exportMesFijo('${mes.id}')"><i class="ti ti-file-spreadsheet"></i> Exportar consolidado</button>` : ''}
       ${listoParaCerrar && isRRHH ? `<button class="btn btn-sm btn-success" onclick="cerrarMesFijo('${mes.id}')"><i class="ti ti-lock"></i> Cerrar mes definitivamente</button>` : ''}
       ${cerrado && isRRHH ? `<button class="btn btn-sm" onclick="reabrirMesFijo('${mes.id}')"><i class="ti ti-lock-open"></i> Reabrir mes</button>` : ''}
-      ${!listoParaCerrar && !cerrado && totalMes ? `<span style="font-size:11px;color:var(--text2)"><i class="ti ti-info-circle"></i> Cerrá los 3 lugares para poder cerrar el mes</span>` : ''}
+      ${!listoParaCerrar && !cerrado && totalMes ? `<span style="font-size:11px;color:var(--text2)"><i class="ti ti-info-circle"></i> Cerrá todos los lugares con gente para poder cerrar el mes</span>` : ''}
     </div>
   </div>`;
 }
@@ -5514,7 +5516,7 @@ function renderMesFijo(mes, isRRHH) {
 window.modalNuevoMesFijo = function() {
   showModal(`<div class="modal">
     <div class="modal-t">Nuevo mes — Servicios Fijos</div>
-    <div class="modal-s">Creá el período mensual para cargar las planillas de los 3 lugares.</div>
+    <div class="modal-s">Creá el período mensual para cargar las planillas de cada lugar.</div>
     <div class="fg"><label class="fl">Nombre *</label><input id="mf-nombre" placeholder="Ej: Junio 2026"></div>
     <div class="fg"><label class="fl">Período (opcional)</label><input id="mf-periodo" placeholder="Ej: 01/06/2026 — 30/06/2026"></div>
     <div class="modal-f">
@@ -8946,7 +8948,8 @@ function servSinDrive() {
 // ── Servicios fijos: un Excel por lugar y mes ("Liquidación Campo de Polo @ Diciembre") en la carpeta de liquidaciones de cada lugar,
 // y el mail a Administración para revisar, igual que los que se mandaban a mano (con copia a Mercedes, Ana y Evelyn).
 const FIJO_MAIL = {
-  'teatro-colon': { titulo: 'Teatro Colón y Fábrica Colón', frase: mes => `al mes de ${mes} de los boleteros eventuales del Teatro Colón y Fábrica Colón` },
+  'teatro-colon': { titulo: 'Fábrica Colón', frase: mes => `al mes de ${mes} de los boleteros eventuales de Fábrica Colón` },
+  'colon-teatro': { titulo: 'Teatro Colón', frase: mes => `al mes de ${mes} de los boleteros eventuales del Teatro Colón` },
   'campo-de-polo': { titulo: 'Campo de Polo', frase: mes => `a los franqueros del Campo de Polo del mes de ${mes}` },
   'mafalda-inmersiva': { titulo: 'Mafalda Inmersiva', frase: mes => `a los boleteros de Mafalda Inmersiva del mes de ${mes}` },
 };
@@ -9356,7 +9359,7 @@ window.modalDrive = function() {
       <input id="dr-para" value="${esc2(mc.para.join(', '))}" placeholder="casilla@show-bs.com" autocomplete="off" spellcheck="false">
       <label class="fl" style="margin-top:8px">Con copia <span style="font-weight:400">· separadas por coma</span></label>
       <input id="dr-cc" value="${esc2(mc.cc.join(', '))}" autocomplete="off" spellcheck="false">
-      <label class="fl" style="margin-top:8px">Con copia en los de servicios fijos <span style="font-weight:400">· Teatro Colón, Campo de Polo, Mafalda</span></label>
+      <label class="fl" style="margin-top:8px">Con copia en los de servicios fijos <span style="font-weight:400">· Colón, Campo de Polo, Mafalda</span></label>
       <input id="dr-cc-fijos" value="${esc2((mc.ccFijos || CC_FIJOS).join(', '))}" autocomplete="off" spellcheck="false">
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px">
         <div><label class="fl">Saludo</label><input id="dr-saludo" value="${esc2(mc.saludo)}" autocomplete="off"></div>
@@ -9875,7 +9878,7 @@ function parsePlanillaFijaPDF_Polo(pdfRows, mesId, lugarId) {
 function parsePlanillaFijaPDF(pdfRows, mesId, lugarId) {
   // Separar filas que hayan quedado fusionadas antes de parsear (2 personas en un mismo registro)
   const rows = separarFilasFusionadas(pdfRows);
-  if (lugarId === 'teatro-colon') return parsePlanillaFijaPDF_Colon(rows, mesId, lugarId);
+  if (lugarId === 'teatro-colon' || lugarId === 'colon-teatro') return parsePlanillaFijaPDF_Colon(rows, mesId, lugarId);
   if (lugarId === 'teatro-san-martin') return parsePlanillaFijaPDF_Colon(rows, mesId, lugarId);
   if (lugarId === 'campo-de-polo') return parsePlanillaFijaPDF_Polo(rows, mesId, lugarId);
   return parsePlanillaFijaPDF_SinCuil(rows, mesId, lugarId);
@@ -10000,7 +10003,7 @@ function parsePlanillaFija(rows, mesId, lugarId) {
       const str = String(v).trim().toUpperCase();
       // Solo Teatro Colón separa jornadas de semana/finde (tarifa diferencial). Los demás lugares
       // (Ecoparque, Campo de Polo) cuentan todo como una sola jornada, sin distinción de día.
-      const esFinde = lugarId === 'teatro-colon' && !!finde[j];
+      const esFinde = (lugarId === 'teatro-colon' || lugarId === 'colon-teatro') && !!finde[j];
       if (str === 'P') { if (esFinde) jornadasFinde++; else jornadas++; continue; }
       if (str === '-' || str === 'A') continue;
       const num = parseFloat(String(v).replace(',', '.'));
