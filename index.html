@@ -8951,7 +8951,7 @@ function servSinDrive() {
 // y el mail a Administración para revisar, igual que los que se mandaban a mano (con copia a Mercedes, Ana y Evelyn).
 const FIJO_MAIL = {
   'teatro-colon': { titulo: 'Fábrica Colón', frase: mes => `al mes de ${mes} de los boleteros eventuales de Fábrica Colón` },
-  'colon-teatro': { titulo: 'Teatro Colón', frase: mes => `al mes de ${mes} de los boleteros eventuales del Teatro Colón` },
+  'colon-teatro': { titulo: 'Teatro Colón', asunto: 'Teatro Colón (abonos)', frase: mes => `al mes de ${mes} de los boleteros eventuales del Teatro Colón (temporada de abonos)` },
   'campo-de-polo': { titulo: 'Campo de Polo', frase: mes => `a los franqueros del Campo de Polo del mes de ${mes}` },
   'mafalda-inmersiva': { titulo: 'Mafalda Inmersiva', frase: mes => `a los boleteros de Mafalda Inmersiva del mes de ${mes} (el valor es por jornada de 9 hs)` },
 };
@@ -8960,8 +8960,18 @@ const fijoLugar = id => LUGARES_FIJOS.find(l => l.id === id);
 const fijoTitulo = id => FIJO_MAIL[id]?.titulo || fijoLugar(id)?.nombre || id;
 const fijoCarpeta = (lugarId, per) => (driveCfg()['carpetasFijo_' + lugarId] || {})[String(per || '').slice(0, 4)] || '';
 const fijoDriveDe = (mes, lugarId) => mes?.drive?.[lugarId] || null;
+// Marca que va en la descripción del Excel en Drive: el script reemplaza el archivo que tenga exactamente esta marca.
+// Teatro Colón (abonos) comparte carpeta con Fábrica Colón, que por historia usa 'teatro-colon': lleva una clave propia para no pisarse.
+const FIJO_CLAVE_DRIVE = { 'colon-teatro': 'teatro-colon-abonos' };
+const fijoMarca = (mesId, lugarId) => `sbs-fijo:${mesId}:${FIJO_CLAVE_DRIVE[lugarId] || lugarId}`;
 const mailCfgFijos = () => { const m = mailCfg(); return { ...m, cc: m.ccFijos || CC_FIJOS, saludo: m.saludoFijos || 'Hola a todos, cómo están.' }; };
 const subeFijo = (mes, lugarId) => { const per = mesYM(mes); return driveActivo() && !!per && per >= (driveCfg().desde || '') && !!fijoCarpeta(lugarId, per); };
+// Jornadas asumidas de una persona (pagadas sin presente en la app): cuántas, cuántas de 8 hs y cuánto suman, con el valor de cada jornada
+function asumidasFijo(lugarId, p, liq) {
+  const n = p?.asumidas || 0; if (!n) return { n: 0, n8: 0, monto: 0 };
+  const n8 = Math.min(p.asumidas8 || 0, n), [v1, v2] = valoresJornadaFijo(lugarId, p.posicion, liq);
+  return { n, n8, monto: (n - n8) * (v1 || 0) + n8 * (v2 || v1 || 0) };
+}
 // El mismo Excel que "Exportar Excel" del lugar
 function excelLugarFijo(mesId, lugarId) {
   const mes = getMesesFijos().find(m => m.id === mesId), lugar = fijoLugar(lugarId);
@@ -8974,7 +8984,7 @@ function excelLugarFijo(mesId, lugarId) {
     const per = (cF.length === 11 ? APP.personal.find(x => normCuil(x.cuil) === cF) : null) || APP.personal.find(x => x.id === p.personaId) || APP.personal.find(x => x.id === liq?.persona_id);
     const [v1, v2] = valoresJornadaFijo(lugarId, p.posicion, liq);
     return { cuil: p.cuil || '', nombre: normExport(`${p.apellido} ${p.nombre}`), cbu: per?.cbu || '', periodo: mes.nombre,
-      posicion: p.posicion || '', j1: p.jornadas || 0, j2: p.jornadasFinde || 0, v1, v2, asumidas: p.asumidas || 0,
+      posicion: p.posicion || '', j1: p.jornadas || 0, j2: p.jornadasFinde || 0, v1, v2, asumidas: p.asumidas || 0, asumidas8: p.asumidas8 || 0, obs: p.obs || '',
       total: liq ? liq.total : subPresenteFijo(p, lugar.nombre) };
   });
   const wb = new ExcelJS.Workbook();
@@ -8988,18 +8998,31 @@ async function subirFijoDrive(mesId, lugarId) {
   const per = mesYM(x.mes); if (!per) throw new Error('no se reconoce el mes de ' + x.mes.nombre);
   const carpeta = fijoCarpeta(lugarId, per); if (!carpeta) throw new Error(`falta indicar la carpeta de Drive de Liquidación ${x.lugar.nombre} ${per.slice(0, 4)}`);
   const buf = await x.wb.xlsx.writeBuffer();
-  const j = await driveLlamar({ accion: 'subir', carpeta, mes: +per.slice(5, 7), archivo: x.archivo, marca: `sbs-fijo:${mesId}:${lugarId}`, base64: bufABase64(buf) });
+  const j = await driveLlamar({ accion: 'subir', carpeta, mes: +per.slice(5, 7), archivo: x.archivo, marca: fijoMarca(mesId, lugarId), base64: bufABase64(buf) });
   const meses = getMesesFijos(), m = meses.find(z => z.id === mesId), ant = fijoDriveDe(m, lugarId);
   // Si el mail ya se había armado, conserva la marca pero avisa: el archivo anterior va a la papelera y el link de ese mail deja de andar
-  const drive = { id: j.id, url: j.url, archivo: x.archivo, carpeta: j.carpeta, fecha: new Date().toISOString(), ...(ant?.mail ? { mail: ant.mail, mailViejo: ant.id !== j.id } : {}) };
+  const drive = { id: j.id, url: j.url, archivo: x.archivo, carpeta: j.carpeta, fecha: new Date().toISOString(), ...(ant?.mail ? { mail: ant.mail, mailViejo: ant.mailViejo || ant.id !== j.id } : {}) };
   m.drive = { ...(m.drive || {}), [lugarId]: drive };
   await saveMesesFijos(meses);   // deja anotado dónde quedó (y conserva la marca del mail si ya se había avisado)
   return drive;
 }
 function avisoFijo(mes, lugarId, dr) {
-  const per = mesYM(mes), mesMinu = per ? mesMin(per) : String(mes.nombre || '').toLowerCase();
-  const frase = FIJO_MAIL[lugarId]?.frase(mesMinu) || `al personal de ${fijoLugar(lugarId)?.nombre || ''} del mes de ${mesMinu}`;
-  return { asunto: sinXlsx(dr.archivo), parrafos: [`Adjunto la liquidación correspondiente ${esc2(frase)} para revisar.`, aLink(dr.url, sinXlsx(dr.archivo)), 'Cualquier cosa lo vemos, slds.'] };   // como los que se mandaban a mano
+  const per = mesYM(mes), mesMinu = per ? mesMin(per) : String(mes.nombre || '').toLowerCase(), lugar = fijoLugar(lugarId);
+  const frase = FIJO_MAIL[lugarId]?.frase(mesMinu) || `al personal de ${lugar?.nombre || ''} del mes de ${mesMinu}`;
+  const pres = mes.presentes?.[lugarId] || [], liqs = APP.liquidaciones.filter(l => l.mes_id === mes.id && l.lugar_fijo === lugarId);
+  const liqDe = p => liqs.find(l => l.persona_id === p.personaId);
+  const nJ = pres.reduce((s, p) => s + (p.jornadas || 0) + (p.jornadasFinde || 0), 0);
+  const total = liqs.length ? liqs.reduce((s, l) => s + (l.total || 0), 0) : pres.reduce((s, p) => s + subPresenteFijo(p, lugar?.nombre), 0);
+  const asum = pres.filter(p => p.asumidas).map(p => ({ p, a: asumidasFijo(lugarId, p, liqDe(p)) }));
+  const nA = asum.reduce((s, x) => s + x.a.n, 0), mA = asum.reduce((s, x) => s + x.a.monto, 0);
+  const asunto = `Liquidación ${FIJO_MAIL[lugarId]?.asunto || fijoTitulo(lugarId)} @ ${per ? mesNombre(per) : mes.nombre}`;
+  const parrafos = [`Adjunto la liquidación correspondiente ${esc2(frase)} para revisar. Son ${nJ} jornada${nJ !== 1 ? 's' : ''} por ${fmt(total)}.`, aLink(dr.url, sinXlsx(dr.archivo))];
+  if (asum.length) parrafos.push(   // jornadas sin presente en la app: quedan asentadas y se le pide a Eve que las confirme
+    `Quiero dejar asentado que ${nA} jornada${nA !== 1 ? 's' : ''}, por ${fmt(mA)}, no tiene${nA !== 1 ? 'n' : ''} el presente pasado en la app. Las tomé como presentes porque están en verde en la planilla de Eve, pero es algo que asumo yo:`,
+    asum.map(({ p, a }) => `- ${esc2(`${p.apellido}, ${p.nombre}`)}: ${a.n} jornada${a.n !== 1 ? 's' : ''}${a.n8 ? (a.n8 === a.n ? ' de 8 hs' : ` (${a.n8} de 8 hs)`) : ''}${p.obs ? ` · ${esc2(p.obs)}` : ''} · ${fmt(a.monto)}`).join('<br>'),
+    'Eve, ¿me confirmás estas jornadas antes de que Guido arme los lotes?');
+  parrafos.push('Cualquier cosa lo vemos, slds.');   // como los que se mandaban a mano
+  return { asunto, parrafos };
 }
 async function enviarAvisoFijo(mesId, lugarId) {
   const meses = getMesesFijos(), m = meses.find(z => z.id === mesId), dr = fijoDriveDe(m, lugarId);
@@ -9107,7 +9130,7 @@ const fechaCorta = iso => { const d = new Date(iso); return isNaN(d) ? '' : `${S
 function mailArmar({ asunto, parrafos }, m = mailCfg()) {
   const ps = [esc2(m.saludo), ...parrafos, ...(m.firma ? [esc2(m.firma)] : [])].filter(Boolean);
   const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:small">${ps.map(x => `<p style="margin:0 0 14px">${x}</p>`).join('')}</div>`;
-  const texto = ps.map(x => x.replace(/<a href="([^"]+)">([^<]*)<\/a>/g, '$2\n$1').replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&')).join('\n\n');
+  const texto = ps.map(x => x.replace(/<br\s*\/?>/g, '\n').replace(/<a href="([^"]+)">([^<]*)<\/a>/g, '$2\n$1').replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&')).join('\n\n');
   return { asunto, html, texto, para: m.para || [], cc: m.cc || [] };
 }
 // Antes de armar un mail se confirma que el script publicado sea el que sabe dejarlo en Borradores (versión 4).
@@ -9353,6 +9376,7 @@ window.modalDrive = function() {
     <label class="fl" style="margin-top:8px">Clave</label>
     <input id="dr-clave" value="" placeholder="${c.clave ? 'Guardada. Dejala vacía para no cambiarla.' : 'La que muestra el script al ejecutar «configurar»'}" autocomplete="off" spellcheck="false">
     ${campos(anioHoy)}
+    <div style="font-size:11.5px;color:var(--text2);margin-top:6px">Cada servicio tiene su carpeta por año. Si la cambiás, solo afecta lo que se suba de ahí en adelante: los meses ya subidos conservan el link a su archivo.</div>
     <details style="margin-top:10px;font-size:13px" ${otros.some(a => DRIVE_CARP.some(([k]) => (c[k] || {})[a])) ? 'open' : ''}><summary style="cursor:pointer;color:var(--text2)">Carpetas de ${otros.join(' y ')}</summary>${otros.map(campos).join('')}</details>
     <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-top:10px;font-size:13px">
       <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="dr-activo" style="width:auto" ${c.activo === false ? '' : 'checked'}> Subir solos</label>
@@ -10651,7 +10675,8 @@ window.verDetalleLugarFijo = function(mesId, lugarId) {
         <th style="padding:6px 10px;text-align:left">Posición</th>
         <th style="padding:6px 10px;text-align:center">${cl ? cl[0] : 'Jornadas'}</th>
         ${cl ? `<th style="padding:6px 10px;text-align:center">${cl[1]}</th>` : ''}
-        <th style="padding:6px 10px;text-align:center" title="Jornadas que se pagan aunque no tienen presente en la planilla (asumidas). Ya están incluidas en las jornadas: solo quedan identificadas en la liquidación y en el Excel">Asumidas</th>
+        <th style="padding:6px 10px;text-align:center" title="Jornadas que se pagan aunque no tienen presente en la app (asumidas). Ya están incluidas en las jornadas: solo quedan identificadas en la liquidación, el Excel y el mail">Asumidas${cl ? '<br><span style="font-weight:400;font-size:10px">6 hs · 8 hs</span>' : ''}</th>
+        <th style="padding:6px 10px;text-align:left">Observaciones</th>
         <th style="padding:6px 10px;text-align:right">Subtotal</th>
         ${!lugarCerrado ? '<th style="width:34px"></th>' : ''}
       </tr></thead><tbody>
@@ -10669,7 +10694,7 @@ window.verDetalleLugarFijo = function(mesId, lugarId) {
         const jorVal  = liq ? (liq.jornadas_semana ?? liq.jornadas ?? 0) : (p.jornadas||0);
         const jorFVal = liq ? (liq.jornadas_finde ?? 0) : (p.jornadasFinde||0);
         return `<tr style="font-size:12px;border-top:1px solid var(--border)">
-          <td style="padding:6px 10px"><strong>${p.apellido}, ${p.nombre}</strong>${p.asumidas ? ` <span class="badge bw" style="font-size:10px" title="Jornadas pagadas sin presente en la planilla">${p.asumidas} asumida${p.asumidas !== 1 ? 's' : ''}</span>` : ''}</td>
+          <td style="padding:6px 10px"><strong>${p.apellido}, ${p.nombre}</strong>${p.asumidas ? ` <span class="badge" style="font-size:10px;background:#fdecec;color:#c00000;border:1px solid #f0b4b4" title="Jornadas pagadas sin presente en la app">${p.asumidas} asumida${p.asumidas !== 1 ? 's' : ''}</span>` : ''}</td>
           <td style="padding:6px 10px;font-family:monospace;font-size:11px">${!lugarCerrado
             ? `<input type="text" value="${cuil!=='—'?cuil:''}" placeholder="CUIL" style="width:110px;font-family:monospace;font-size:11px" onchange="editarPresenteFijo('${mesId}','${lugarId}',${idx},'cuil',this.value)">`
             : cuil}</td>
@@ -10682,9 +10707,10 @@ window.verDetalleLugarFijo = function(mesId, lugarId) {
             editaLiq  ? `<input type="number" value="${jorFVal}" min="0" max="31" style="width:55px;text-align:center" onchange="editarJornadasFijo('${liq.id}','${mesId}','${lugarId}','finde',this.value)">` :
             editaPres ? `<input type="number" value="${jorFVal}" min="0" max="31" style="width:55px;text-align:center" onchange="editarPresenteFijo('${mesId}','${lugarId}',${idx},'jornadasFinde',this.value)">` :
             jorFVal}</td>`:''}
-          <td style="padding:6px 10px;text-align:center">${!lugarCerrado
-            ? `<input type="number" value="${p.asumidas || ''}" min="0" max="31" placeholder="0" title="De esas jornadas, cuántas son asumidas (sin presente)" style="width:50px;text-align:center${p.asumidas ? ';border-color:var(--orange);color:var(--orange);font-weight:600' : ''}" onchange="editarAsumidasFijo('${mesId}','${lugarId}',${idx},this.value)">`
-            : (p.asumidas ? `<span style="color:var(--orange);font-weight:600">${p.asumidas}</span>` : '—')}</td>
+          <td style="padding:6px 10px;text-align:center;white-space:nowrap">${(() => { const a8 = Math.min(p.asumidas8 || 0, p.asumidas || 0), a6 = (p.asumidas || 0) - a8;
+            const inp = (v, tipo, tit) => `<input type="number" value="${v || ''}" min="0" max="31" placeholder="0" title="${tit}" style="width:46px;text-align:center${v ? ';border-color:var(--red);color:var(--red);font-weight:600' : ''}" onchange="editarAsumidasFijo('${mesId}','${lugarId}',${idx},this.value,'${tipo}')">`;
+            return cl ? inp(a6, '6', 'Jornadas de 6 hs asumidas (sin presente)') + ' ' + inp(a8, '8', 'Jornadas de 8 hs asumidas (sin presente)') : inp(p.asumidas, '6', 'De esas jornadas, cuántas son asumidas (sin presente)'); })()}</td>
+          <td style="padding:6px 10px"><input type="text" value="${esc2(p.obs || '')}" placeholder="${p.asumidas ? 'Fechas y motivo' : ''}" title="Fechas y motivo de las jornadas asumidas" style="width:190px;font-size:11.5px${p.asumidas && !p.obs ? ';border-color:var(--red)' : ''}" onchange="editarObsFijo('${mesId}','${lugarId}',${idx},this.value)"></td>
           <td style="padding:6px 10px;text-align:right;font-weight:600">${
             (editaLiq || editaPres) ? `<span style="display:inline-flex;align-items:center;gap:4px"><input type="number" id="${liq ? `liq-total-${liq.id}` : `pres-total-${idx}`}" class="sub-fijo${manual ? ' manual' : ''}" value="${Math.round(sub||0)}" min="0" step="1" title="Podés escribir otro valor" onchange="editarTotalFijo('${mesId}','${lugarId}',${idx},this.value)"><button class="btn btn-sm btn-reset-sub" style="${manual ? '' : 'visibility:hidden'}" title="Volver al valor del tarifario" onclick="editarTotalFijo('${mesId}','${lugarId}',${idx},'')"><i class="ti ti-arrow-back-up"></i></button></span>` :
             fmt(sub)}</td>
@@ -10692,7 +10718,7 @@ window.verDetalleLugarFijo = function(mesId, lugarId) {
         </tr>`;
       }).join('')}
       </tbody><tfoot><tr style="border-top:2px solid var(--border);font-weight:700">
-        <td colspan="${cl?6:5}" style="padding:8px 10px">Total${pres.some(p => p.asumidas) ? ` <span style="font-weight:500;font-size:11px;color:var(--orange)">· ${pres.reduce((s, p) => s + (p.asumidas || 0), 0)} jornada${pres.reduce((s, p) => s + (p.asumidas || 0), 0) !== 1 ? 's' : ''} asumida${pres.reduce((s, p) => s + (p.asumidas || 0), 0) !== 1 ? 's' : ''}</span>` : ''}</td>
+        <td colspan="${cl?7:6}" style="padding:8px 10px">Total${pres.some(p => p.asumidas) ? ` <span style="font-weight:500;font-size:11px;color:var(--red)">· ${pres.reduce((s, p) => s + (p.asumidas || 0), 0)} jornada${pres.reduce((s, p) => s + (p.asumidas || 0), 0) !== 1 ? 's' : ''} asumida${pres.reduce((s, p) => s + (p.asumidas || 0), 0) !== 1 ? 's' : ''} por ${fmt(pres.reduce((s, p) => s + asumidasFijo(lugarId, p, liqs.find(l => l.persona_id === p.personaId)).monto, 0))}</span>` : ''}</td>
         <td style="padding:8px 10px;text-align:right">${fmt(liqs.length ? liqs.reduce((s,l)=>s+(l.total||0),0) : pres.reduce((s,p)=>s+subPresenteFijo(p,lugar.nombre),0))}</td>
       ${!lugarCerrado ? '<td></td>' : ''}</tr></tfoot>
       </table>
@@ -10745,10 +10771,12 @@ function hojasFijosXL(wb, lugarId, lugarNombre, filas, usados) {
     const ws = wb.addWorksheet(unico);
     const cabJ = cl ? [cl[0], cl[1]].map((c, i) => { const v = i ? v2 : v1; return rotuloJornadaXL(c) + (v ? ` (${fmtValorXL(v)})` : ''); })
                     : [(LUGARES_FIJOS.find(l => l.id === lugarId)?.horas ? `Jornadas ${LUGARES_FIJOS.find(l => l.id === lugarId).horas}hs` : 'Jornadas') + (v1 ? ` (${fmtValorXL(v1)})` : '')];   // ej. Mafalda: Jornadas 9hs
-    const conAsum = fs.some(f => f.asumidas);   // jornadas pagadas sin presente en la planilla: van en su columna para que se vean
-    const header = ['CUIL', 'Apellido y nombre', 'CBU', 'Lugar', 'Período', 'Posición', ...cabJ, ...(conAsum ? ['Jornadas asumidas (sin presente)'] : []), 'Total ($)'];
+    // Jornadas asumidas (pagadas sin presente en la app): cuántas, cuánto suman (6 hs u 8 hs según corresponda) y la observación; esas filas van en rojo
+    const conAsum = filas.some(f => f.asumidas || f.obs);
+    const montoAsum = f => { const n = f.asumidas || 0, n8 = Math.min(f.asumidas8 || 0, n); return n ? (n - n8) * (f.v1 || 0) + n8 * (f.v2 || f.v1 || 0) : 0; };
+    const header = ['CUIL', 'Apellido y nombre', 'CBU', 'Lugar', 'Período', 'Posición', ...cabJ, ...(conAsum ? ['Jornadas asumidas', 'Monto asumido', 'Observaciones'] : []), 'Total ($)'];
     const colTot = header.length;
-    [16, 26, 26, 18, 16, 14, ...cabJ.map(() => 24), ...(conAsum ? [22] : []), 16].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+    [16, 26, 26, 18, 16, 14, ...cabJ.map(() => 24), ...(conAsum ? [18, 18, 44] : []), 16].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
     const fila = (vals, { bold = false } = {}) => {
       const r = ws.addRow(vals);
       for (let c = 1; c <= colTot; c++) {
@@ -10761,8 +10789,10 @@ function hojasFijosXL(wb, lugarId, lugarNombre, filas, usados) {
     fila(header, { bold: true });
     fs.forEach(f => {
       const r = fila([f.cuil || '', f.nombre, f.cbu || '', normExport(lugarNombre), normExport(f.periodo || ''), normExport(f.posicion || ''),
-        ...(cl ? [f.j1 || 0, f.j2 || 0] : [(f.j1 || 0) + (f.j2 || 0)]), ...(conAsum ? [f.asumidas || ''] : []), f.total || 0]);
+        ...(cl ? [f.j1 || 0, f.j2 || 0] : [(f.j1 || 0) + (f.j2 || 0)]), ...(conAsum ? [f.asumidas ? (f.asumidas8 ? `${f.asumidas} (${f.asumidas8} de 8 hs)` : f.asumidas) : '', montoAsum(f) || '', f.obs || ''] : []), f.total || 0]);
       r.getCell(colTot).numFmt = '"$"#,##0.00';
+      if (conAsum) { r.getCell(colTot - 2).numFmt = '"$"#,##0.00'; r.getCell(colTot - 1).alignment = { horizontal: 'left', vertical: 'middle', wrapText: true }; }
+      if (f.asumidas) for (let c = 1; c <= colTot; c++) { const cell = r.getCell(c); cell.font = { ...cell.font, color: { argb: 'FFC00000' } }; cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFDECEC' } }; }
     });
     const tot = fs.reduce((s, f) => s + (f.total || 0), 0), letra = ws.getColumn(colTot).letter;
     const rT = fila(Array(colTot).fill(''));
@@ -10786,7 +10816,7 @@ window.exportDetalleLugarFijo = async function(mesId, lugarId) {
     const per = (cF.length === 11 ? APP.personal.find(x => normCuil(x.cuil) === cF) : null) || APP.personal.find(x => x.id === p.personaId) || APP.personal.find(x => x.id === liq?.persona_id);
     const [v1, v2] = valoresJornadaFijo(lugarId, p.posicion, liq);
     return { cuil: p.cuil || '', nombre: normExport(`${p.apellido} ${p.nombre}`), cbu: per?.cbu || '', periodo: mes.nombre,
-      posicion: p.posicion || '', j1: p.jornadas || 0, j2: p.jornadasFinde || 0, v1, v2, asumidas: p.asumidas || 0,
+      posicion: p.posicion || '', j1: p.jornadas || 0, j2: p.jornadasFinde || 0, v1, v2, asumidas: p.asumidas || 0, asumidas8: p.asumidas8 || 0, obs: p.obs || '',
       total: liq ? liq.total : subPresenteFijo(p, lugar.nombre) };
   });
   const wb = new ExcelJS.Workbook();
@@ -10986,22 +11016,48 @@ window.editarPresenteFijo = async function(mesId, lugarId, idx, campo, valor) {
 
 // Jornadas asumidas: se pagan aunque no tengan presente en la planilla. Ya están dentro de las jornadas (no cambian el total):
 // solo quedan identificadas en la liquidación y en el Excel.
-window.editarAsumidasFijo = async function(mesId, lugarId, idx, valor) {
+window.editarAsumidasFijo = async function(mesId, lugarId, idx, valor, tipo = '6') {
   const meses = getMesesFijos(), mes = meses.find(m => m.id === mesId), p = mes?.presentes?.[lugarId]?.[idx]; if (!p) return;
   const n = Math.max(0, parseInt(valor) || 0);
   const liq = APP.liquidaciones.find(l => l.mes_id === mesId && l.lugar_fijo === lugarId && l.persona_id === p.personaId);
-  const tot = liq ? (liq.jornadas_semana ?? liq.jornadas ?? 0) + (liq.jornadas_finde ?? 0) : (p.jornadas || 0) + (p.jornadasFinde || 0);
-  if (n > tot) { alert(`No puede tener más jornadas asumidas (${n}) que jornadas en total (${tot}). Si faltan jornadas, sumalas primero.`); verDetalleLugarFijo(mesId, lugarId); return; }
-  if (n) p.asumidas = n; else delete p.asumidas;
+  const j6 = liq ? (liq.jornadas_semana ?? liq.jornadas ?? 0) : (p.jornadas || 0), j8 = liq ? (liq.jornadas_finde ?? 0) : (p.jornadasFinde || 0);
+  const dosCol = !!colLabels(lugarId);
+  let a8 = Math.min(p.asumidas8 || 0, p.asumidas || 0), a6 = (p.asumidas || 0) - a8;
+  if (tipo === '8') a8 = n; else a6 = n;
+  const tope6 = dosCol ? j6 : j6 + j8;
+  if (a6 > tope6 || a8 > j8) { alert(`No puede haber más jornadas asumidas que jornadas cargadas (${dosCol ? `${j6} de ${colLabels(lugarId)[0].replace(/^Jornadas /, '')} y ${j8} de ${colLabels(lugarId)[1].replace(/^Jornadas /, '')}` : tope6}). Si faltan jornadas, sumalas primero.`); verDetalleLugarFijo(mesId, lugarId); return; }
+  if (a6 + a8) p.asumidas = a6 + a8; else delete p.asumidas;
+  if (a8) p.asumidas8 = a8; else delete p.asumidas8;
+  await cambioDetalleFijo(meses, mesId, lugarId, p, liq, (a6 + a8) ? `${p.apellido}: ${a6 + a8} jornada${a6 + a8 !== 1 ? 's' : ''} asumida${a6 + a8 !== 1 ? 's' : ''}` : 'Sin jornadas asumidas');
+};
+window.editarObsFijo = async function(mesId, lugarId, idx, valor) {
+  const meses = getMesesFijos(), mes = meses.find(m => m.id === mesId), p = mes?.presentes?.[lugarId]?.[idx]; if (!p) return;
+  const t = String(valor || '').trim();
+  if (t) p.obs = t; else delete p.obs;
+  const liq = APP.liquidaciones.find(l => l.mes_id === mesId && l.lugar_fijo === lugarId && l.persona_id === p.personaId);
+  await cambioDetalleFijo(meses, mesId, lugarId, p, liq, 'Observación guardada');
+};
+// Guarda asumidas / observaciones (también con el lugar cerrado), las anota en la liquidación y, si el Excel ya estaba en Drive,
+// lo vuelve a subir y avisa si hay que rearmar el mail.
+async function cambioDetalleFijo(meses, mesId, lugarId, p, liq, msg) {
+  loading(true);
   await saveMesesFijos(meses);
-  if (liq) {   // también queda anotado en la liquidación
-    const detalle = { ...(liq.detalle || {}) }; if (n) detalle.asumidas = n; else delete detalle.asumidas;
+  if (liq) {
+    const detalle = { ...(liq.detalle || {}) };
+    ['asumidas', 'asumidas8', 'obs'].forEach(k => { if (p[k]) detalle[k] = p[k]; else delete detalle[k]; });
     const { error } = await sb.from('liquidaciones').update({ detalle }).eq('id', liq.id);
     if (!error) liq.detalle = detalle;
   }
-  toast(n ? `${p.apellido}: ${n} jornada${n !== 1 ? 's' : ''} asumida${n !== 1 ? 's' : ''}` : 'Sin jornadas asumidas', 'ok');
+  const mes = getMesesFijos().find(m => m.id === mesId);
+  if (fijoDriveDe(mes, lugarId)?.url && driveConectado() && fijoCarpeta(lugarId, mesYM(mes))) {
+    try {
+      const d = await subirFijoDrive(mesId, lugarId);
+      loading(false);
+      toast(`${msg}. Excel actualizado en Drive.` + (d.mail ? ' Hay que rearmar el mail: el link del que ya estaba armado apunta al archivo anterior (el sobre quedó en rojo).' : ''), d.mail ? 'err' : 'ok');
+    } catch (e) { loading(false); toast(`${msg}, pero no se pudo actualizar el Excel en Drive: ${e.message}`, 'err'); }
+  } else { loading(false); toast(msg, 'ok'); }
   verDetalleLugarFijo(mesId, lugarId);
-};
+}
 
 // Deshace la liquidación de un lugar: borra sus liquidaciones y lo devuelve al estado
 // "sin liquidar", donde se puede volver a importar la planilla y editar libremente.
@@ -11123,7 +11179,7 @@ window.exportMesFijo = async function(mesId) {
       const [v1, v2] = valoresJornadaFijo(l.lugar_fijo, l.posicion, l);
       return { cuil: p?.cuil || '', nombre: p ? nombreExport(p.apellido, p.nombre) : normExport(l.persona_nombre||''), cbu: p?.cbu || '',
         periodo: l.periodo || mes.nombre, posicion: l.posicion || '',
-        j1: dos ? (l.jornadas_semana ?? (l.jornadas || 0)) : (l.jornadas || 0), j2: dos ? (l.jornadas_finde ?? 0) : 0, v1, v2, asumidas: l.detalle?.asumidas || 0, total: l.total || 0 };
+        j1: dos ? (l.jornadas_semana ?? (l.jornadas || 0)) : (l.jornadas || 0), j2: dos ? (l.jornadas_finde ?? 0) : 0, v1, v2, asumidas: l.detalle?.asumidas || 0, asumidas8: l.detalle?.asumidas8 || 0, obs: l.detalle?.obs || '', total: l.total || 0 };
     });
     hojasFijosXL(wb, lugarId, LUGARES_FIJOS.find(x => x.id === lugarId)?.nombre || L[0].lugar_nombre || 'Servicios Fijos', filas, usados);
   });
