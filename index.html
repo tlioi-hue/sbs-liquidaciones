@@ -5492,6 +5492,7 @@ function renderMesFijo(mes, isRRHH) {
             ${!lugarCerrado && !liqL.length && isRRHH ? `<button class="btn btn-sm" onclick="importarPlanillaFija('${mes.id}','${l.id}')" title="Importar planilla"><i class="ti ti-file-upload"></i></button>` : ''}
             ${pres.length ? `<button class="btn btn-sm" onclick="verDetalleLugarFijo('${mes.id}','${l.id}')" title="Ver / editar detalle"><i class="ti ti-eye"></i></button>` : ''}
             ${pres.length ? `<button class="btn btn-sm" onclick="exportDetalleLugarFijo('${mes.id}','${l.id}')" title="Exportar Excel de ${l.nombre}"><i class="ti ti-file-spreadsheet"></i></button>` : ''}
+            ${fijoDriveBtns(mes, l, liqL.length > 0)}
             ${pres.length && !liqL.length && !lugarCerrado && isRRHH ? `<button class="btn btn-sm btn-success" onclick="liquidarLugarFijo('${mes.id}','${l.id}')"><i class="ti ti-receipt"></i> Liquidar</button>` : ''}
             ${liqL.length && !lugarCerrado && isRRHH ? `<button class="btn btn-sm btn-success" onclick="cerrarLugarFijo('${mes.id}','${l.id}')"><i class="ti ti-lock"></i> Cerrar</button>` : ''}
             ${liqL.length && lugarCerrado && isRRHH ? `<button class="btn btn-sm" onclick="reabrirLugarFijo('${mes.id}','${l.id}')" title="Sacar el candado para poder editar"><i class="ti ti-lock-open"></i> Reabrir</button>` : ''}
@@ -8062,6 +8063,8 @@ function mailProyTexto(inf, periodo, url, ctx) {
   return { asunto: `Proyección Movistar Arena - ${mesLabel(periodo)}`, cuerpo: ['Hola a todos,', '', `Les comparto la proyección del mes de ${proy.mes} del Movistar Arena:`, '', ...lineasProyMail(proy), ...lineasAccesoMail(), '', 'Saludos,'].join('\n') };
 }
 // Números de una proyección publicada, para el mail
+// Porcentaje con un decimal, como en el portal de socios (28,5)
+const pct1Mail = (n, base) => base ? (Math.round(n / base * 1000) / 10).toLocaleString('es-AR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : '0';
 function datosProyMail(d, periodo) {
   const T = d?.T || {};
   return { mes: mesLabel(periodo).split(' ')[0].toLowerCase(), mesLargo: mesLabel(periodo).toLowerCase(), shows: (d?.shows || []).length, ing: T.ingresos || 0, egr: T.egresos || 0, neto: T.neto || 0,
@@ -8069,7 +8072,7 @@ function datosProyMail(d, periodo) {
 }
 // Renglones de la proyección en el mail: los números estimados y el link al detalle
 function lineasProyMail(proy) {
-  const pct = proy.ing ? ` (${Math.round(proy.neto / proy.ing * 100)}% de las ventas estimadas)` : '';
+  const pct = proy.ing ? ` (${pct1Mail(proy.neto, proy.ing)}% de las ventas estimadas)` : '';
   return [...(proy.provDe ? [`Tener en cuenta que, como todavía no están confirmados los valores de ${proy.mes}, la proyección está hecha con los valores de ${proy.provDe}, en forma provisoria y sin aplicar ningún porcentaje de aumento.`, ''] : []),
     `Shows: ${proy.shows}`,
     `Ventas estimadas (sin IVA): ${fmt(proy.ing)}`,
@@ -8100,7 +8103,7 @@ window.guardarAccesoPortal = function() {
 // Mensaje para los socios. proy (opcional): { url, mes } de la proyección del mes siguiente, que se suma al final.
 function informeMailTexto(inf, url, proy) {
   const T = inf.totales;
-  const p = n => T.ventas ? Math.round(n / T.ventas * 100) : 0;
+  const p = n => pct1Mail(n, T.ventas);
   const cuerpo = [
     'Hola a todos,', '',
     proy ? `Les comparto lo que pasó y lo que viene en el Movistar Arena: los resultados de ${inf.periodoLabel.toLowerCase()} y la proyección de ${proy.mesLargo || proy.mes}.`
@@ -8894,7 +8897,8 @@ function factsSinDrive() {
 // ── Cargas (un Excel por semana) y mesa de entrada (uno por mes): mismo mecanismo, cada uno a su carpeta del año.
 // Se suben solos al liquidar, con el nombre de siempre: "Liquidación Cargas - Semana 2 de Diciembre" y
 // "FACTURACIÓN y LIQUIDACIÓN MESA DE ENTRADA ARENA DICIEMBRE 2026".
-const DRIVE_CARP = [['carpetas', 'Facturación orientadores', 'FC ORIENTADORES'], ['carpetasLiq', 'Liquidación de quincenas', 'LIQUIDACIONES ORIENTADORES'], ['carpetasCargas', 'Cargas', 'Cargas'], ['carpetasMesa', 'Mesa de entrada', 'Mesa de entrada']];
+const DRIVE_CARP = [['carpetas', 'Facturación orientadores', 'FC ORIENTADORES'], ['carpetasLiq', 'Liquidación de quincenas', 'LIQUIDACIONES ORIENTADORES'], ['carpetasCargas', 'Cargas', 'Cargas'], ['carpetasMesa', 'Mesa de entrada', 'Mesa de entrada'],
+  ...LUGARES_FIJOS.filter(l => !l.hasta).map(l => ['carpetasFijo_' + l.id, `Liquidación ${l.nombre}`, `liquidaciones de ${l.nombre}`])];   // servicios fijos: una carpeta por lugar
 const DRIVE_SERV = { cargas: { cfg: 'carpetasCargas', nombre: 'Cargas', lugar: 'arena-cargas' }, mesa: { cfg: 'carpetasMesa', nombre: 'Mesa de entrada', lugar: 'arena-mesa' } };
 const servDriveKey = (tipo, n) => tipo === 'cargas' ? String(n) : 'mes';
 const servDriveDe = (tipo, periodo, n) => servData(tipo, periodo).drive?.[servDriveKey(tipo, n)] || null;
@@ -8939,6 +8943,103 @@ function servSinDrive() {
   });
   return out;
 }
+// ── Servicios fijos: un Excel por lugar y mes ("Liquidación Campo de Polo @ Diciembre") en la carpeta de liquidaciones de cada lugar,
+// y el mail a Administración para revisar, igual que los que se mandaban a mano (con copia a Mercedes, Ana y Evelyn).
+const FIJO_MAIL = {
+  'teatro-colon': { titulo: 'Teatro Colón y Fábrica Colón', frase: mes => `al mes de ${mes} de los boleteros eventuales del Teatro Colón y Fábrica Colón` },
+  'campo-de-polo': { titulo: 'Campo de Polo', frase: mes => `a los franqueros del Campo de Polo del mes de ${mes}` },
+  'mafalda-inmersiva': { titulo: 'Mafalda Inmersiva', frase: mes => `a los boleteros de Mafalda Inmersiva del mes de ${mes}` },
+};
+const CC_FIJOS = ['maguiar@show-bs.com', 'agorena@show-bs.com', 'eguerrero@show-bs.com'];
+const fijoLugar = id => LUGARES_FIJOS.find(l => l.id === id);
+const fijoTitulo = id => FIJO_MAIL[id]?.titulo || fijoLugar(id)?.nombre || id;
+const fijoCarpeta = (lugarId, per) => (driveCfg()['carpetasFijo_' + lugarId] || {})[String(per || '').slice(0, 4)] || '';
+const fijoDriveDe = (mes, lugarId) => mes?.drive?.[lugarId] || null;
+const mailCfgFijos = () => { const m = mailCfg(); return { ...m, cc: m.ccFijos || CC_FIJOS, saludo: m.saludoFijos || 'Hola a todos, cómo están.' }; };
+const subeFijo = (mes, lugarId) => { const per = mesYM(mes); return driveActivo() && !!per && per >= (driveCfg().desde || '') && !!fijoCarpeta(lugarId, per); };
+// El mismo Excel que "Exportar Excel" del lugar
+function excelLugarFijo(mesId, lugarId) {
+  const mes = getMesesFijos().find(m => m.id === mesId), lugar = fijoLugar(lugarId);
+  const pres = mes?.presentes?.[lugarId] || [];
+  if (!mes || !lugar || !pres.length) return null;
+  const liqs = APP.liquidaciones.filter(l => l.mes_id === mesId && l.lugar_fijo === lugarId);
+  const filas = pres.map(p => {
+    const liq = liqs.find(l => l.persona_id === p.personaId);
+    const cF = normCuil(p.cuil);
+    const per = (cF.length === 11 ? APP.personal.find(x => normCuil(x.cuil) === cF) : null) || APP.personal.find(x => x.id === p.personaId) || APP.personal.find(x => x.id === liq?.persona_id);
+    const [v1, v2] = valoresJornadaFijo(lugarId, p.posicion, liq);
+    return { cuil: p.cuil || '', nombre: normExport(`${p.apellido} ${p.nombre}`), cbu: per?.cbu || '', periodo: mes.nombre,
+      posicion: p.posicion || '', j1: p.jornadas || 0, j2: p.jornadasFinde || 0, v1, v2,
+      total: liq ? liq.total : subPresenteFijo(p, lugar.nombre) };
+  });
+  const wb = new ExcelJS.Workbook();
+  hojasFijosXL(wb, lugarId, lugar.nombre, filas, new Set());
+  const per = mesYM(mes), mesCap = per ? mesNombre(per) : mes.nombre;
+  return { wb, mes, lugar, archivo: `Liquidación ${fijoTitulo(lugarId)} @ ${mesCap}.xlsx` };
+}
+async function subirFijoDrive(mesId, lugarId) {
+  if (typeof ExcelJS === 'undefined') throw new Error('no se pudo cargar el generador de Excel');
+  const x = excelLugarFijo(mesId, lugarId); if (!x) throw new Error('no hay nada para exportar');
+  const per = mesYM(x.mes); if (!per) throw new Error('no se reconoce el mes de ' + x.mes.nombre);
+  const carpeta = fijoCarpeta(lugarId, per); if (!carpeta) throw new Error(`falta indicar la carpeta de Drive de Liquidación ${x.lugar.nombre} ${per.slice(0, 4)}`);
+  const buf = await x.wb.xlsx.writeBuffer();
+  const j = await driveLlamar({ accion: 'subir', carpeta, mes: +per.slice(5, 7), archivo: x.archivo, marca: `sbs-fijo:${mesId}:${lugarId}`, base64: bufABase64(buf) });
+  const meses = getMesesFijos(), m = meses.find(z => z.id === mesId), ant = fijoDriveDe(m, lugarId);
+  const drive = { id: j.id, url: j.url, archivo: x.archivo, carpeta: j.carpeta, fecha: new Date().toISOString(), ...(ant?.mail ? { mail: ant.mail } : {}) };
+  m.drive = { ...(m.drive || {}), [lugarId]: drive };
+  await saveMesesFijos(meses);   // deja anotado dónde quedó (y conserva la marca del mail si ya se había avisado)
+  return drive;
+}
+function avisoFijo(mes, lugarId, dr) {
+  const per = mesYM(mes), mesMinu = per ? mesMin(per) : String(mes.nombre || '').toLowerCase();
+  const frase = FIJO_MAIL[lugarId]?.frase(mesMinu) || `al personal de ${fijoLugar(lugarId)?.nombre || ''} del mes de ${mesMinu}`;
+  return { asunto: sinXlsx(dr.archivo), parrafos: [`Adjunto la liquidación correspondiente ${esc2(frase)} para revisar.`, aLink(dr.url, sinXlsx(dr.archivo)), 'Cualquier cosa lo vemos, saludos.'] };
+}
+async function enviarAvisoFijo(mesId, lugarId) {
+  const meses = getMesesFijos(), m = meses.find(z => z.id === mesId), dr = fijoDriveDe(m, lugarId);
+  if (!dr?.url) throw new Error('primero hay que subirlo a Drive');
+  const j = await mailEnviar(avisoFijo(m, lugarId, dr), { cfg: mailCfgFijos() });
+  m.drive = { ...(m.drive || {}), [lugarId]: { ...dr, mail: marcaMail(j) } };
+  await saveMesesFijos(meses);
+  return j;
+}
+// Al liquidar un lugar: sube el Excel y, si es la primera vez, arma el mail (queda en Borradores si así está configurado)
+async function publicarFijo(mesId, lugarId) {
+  const mes = getMesesFijos().find(z => z.id === mesId), r = { dr: null, mail: null };
+  if (!mes || !subeFijo(mes, lugarId)) return r;
+  try { r.dr = { ok: true, ...(await subirFijoDrive(mesId, lugarId)) }; } catch (e) { r.dr = { ok: false, error: e.message }; return r; }
+  if (mailActivo()) {
+    const ya = fijoDriveDe(getMesesFijos().find(z => z.id === mesId), lugarId)?.mail;
+    if (ya) r.mail = { ok: false, ya };
+    else try { const j = await enviarAvisoFijo(mesId, lugarId); r.mail = { ok: true, firma: j?.firma, borrador: !!j?.borrador }; } catch (e) { r.mail = { ok: false, error: e.message }; }
+  }
+  return r;
+}
+window.subirFijoDriveManual = async function(mesId, lugarId) {
+  if (!driveConectado()) { modalDrive(); return; }
+  loading(true);
+  try { const d = await subirFijoDrive(mesId, lugarId); loading(false); toast(`Subido a Drive: ${d.carpeta}`, 'ok'); }
+  catch (e) { loading(false); toast('No se pudo subir a Drive: ' + e.message, 'err'); if (/carpeta de Drive/.test(e.message)) modalDrive(); }
+  go('fijos');
+};
+window.enviarMailFijo = async function(mesId, lugarId) {
+  const mes = getMesesFijos().find(z => z.id === mesId), dr = fijoDriveDe(mes, lugarId); if (!mailListo() || !dr?.url) { modalDrive(); return; }
+  const aviso = avisoFijo(mes, lugarId, dr), m = mailCfgFijos(), ya = dr.mail;
+  const antes = !ya ? '' : marcaBorr(ya) ? `Ya se armó un borrador de este mail el ${marcaFecha(ya)}. ` : `Este mail ya se envió el ${marcaFecha(ya)}. `;
+  const preg = mailBorr(m) ? (ya ? '¿Armar otro borrador?' : '¿Armar el mail? Queda en Borradores de tu Gmail, sin enviarse.') : (ya && !marcaBorr(ya) ? '¿Enviarlo de nuevo?' : '¿Enviar el mail?');
+  if (!confirm(`${antes}${preg}\n\nPara: ${m.para.join(', ')}${m.cc.length ? `\nCon copia: ${m.cc.join(', ')}` : ''}\nAsunto: ${aviso.asunto}`)) return;
+  loading(true);
+  try { const j = await enviarAvisoFijo(mesId, lugarId); loading(false); toast(textoMailHecho(j), 'ok'); } catch (e) { loading(false); toast(`No se pudo ${mailBorr() ? 'armar' : 'enviar'} el mail: ` + e.message, 'err'); }
+  go('fijos');
+};
+// Botones de cada lugar: abrir el Excel en Drive + mail, o subirlo si ya está liquidado
+function fijoDriveBtns(mes, l, liquidado) {
+  const dr = fijoDriveDe(mes, l.id);
+  if (dr?.url) return `<a class="btn btn-sm" href="${esc2(dr.url)}" target="_blank" rel="noopener" title="En Drive: ${esc2(dr.carpeta || '')} / ${esc2(sinXlsx(dr.archivo || ''))}. Abrir"><i class="ti ti-brand-google-drive" style="color:var(--green)"></i></a>${mailBtn(dr.mail || null, `enviarMailFijo('${mes.id}','${l.id}')`)}`;
+  const per = mesYM(mes);
+  return driveConectado() && liquidado && per && fijoCarpeta(l.id, per) ? `<button class="btn btn-sm" title="Subir la liquidación a Drive" onclick="subirFijoDriveManual('${mes.id}','${l.id}')"><i class="ti ti-cloud-upload"></i></button>` : '';
+}
+
 // ── Liquidación de quincenas de orientadores: se sube al cerrar la quincena.
 // Las quincenas no tienen dónde anotar su archivo, así que la marca va a un registro aparte (fila 'drive-reg').
 function driveReg() { return (APP.tarArena || []).find(x => x.periodo === 'drive-reg')?.filas || {}; }
@@ -9225,7 +9326,7 @@ window.modalDrive = function() {
   const pendF = driveConectado() ? factsSinDrive() : [], pendS = driveConectado() ? [...servSinDrive(), ...quinSinDrive()] : [], nPend = pendF.length + pendS.length, mc = mailCfg();
   showModal(`<div class="modal" style="max-width:600px;max-height:92vh;overflow:auto">
     <div class="modal-t"><i class="ti ti-brand-google-drive"></i> Excel en Google Drive</div>
-    <div style="font-size:13px;color:var(--text2);margin-bottom:12px">Los Excel se suben solos a la carpeta del mes con el nombre de siempre: la facturación de orientadores al guardarla, la liquidación de orientadores al cerrar la quincena, cargas al liquidar la semana y mesa de entrada al liquidar el mes. Si corregís y volvés a guardar o liquidar, reemplaza el archivo.</div>
+    <div style="font-size:13px;color:var(--text2);margin-bottom:12px">Los Excel se suben solos a la carpeta del mes con el nombre de siempre: la facturación de orientadores al guardarla, la liquidación de orientadores al cerrar la quincena, cargas al liquidar la semana, mesa de entrada al liquidar el mes y cada lugar de servicios fijos al liquidarlo. Si corregís y volvés a guardar o liquidar, reemplaza el archivo.</div>
     <div class="alert ${driveConectado() ? 'alert-ok' : 'alert-warn'}" style="margin-bottom:12px"><span>${driveConectado() ? (c.activo === false ? 'Conectado, pero la subida automática está en pausa.' : `Conectado. Se suben solos desde ${mesLabel(c.desde || mesActual()).toLowerCase()}.`) : 'Todavía no está conectado. Hace falta publicar una vez el script en tu cuenta de Google.'}</span></div>
     <details ${driveConectado() ? '' : 'open'} style="margin-bottom:12px;font-size:13px">
       <summary style="cursor:pointer;font-weight:600">Cómo se conecta (una sola vez)</summary>
@@ -9255,6 +9356,8 @@ window.modalDrive = function() {
       <input id="dr-para" value="${esc2(mc.para.join(', '))}" placeholder="casilla@show-bs.com" autocomplete="off" spellcheck="false">
       <label class="fl" style="margin-top:8px">Con copia <span style="font-weight:400">· separadas por coma</span></label>
       <input id="dr-cc" value="${esc2(mc.cc.join(', '))}" autocomplete="off" spellcheck="false">
+      <label class="fl" style="margin-top:8px">Con copia en los de servicios fijos <span style="font-weight:400">· Teatro Colón, Campo de Polo, Mafalda</span></label>
+      <input id="dr-cc-fijos" value="${esc2((mc.ccFijos || CC_FIJOS).join(', '))}" autocomplete="off" spellcheck="false">
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px">
         <div><label class="fl">Saludo</label><input id="dr-saludo" value="${esc2(mc.saludo)}" autocomplete="off"></div>
         <div><label class="fl">Texto al pie <span style="font-weight:400">· opcional; la firma es la de tu Gmail</span></label><input id="dr-firma" value="${esc2(mc.firma)}" autocomplete="off"></div>
@@ -9283,10 +9386,10 @@ function leerDriveForm() {
   if (url && !/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) return { error: 'La URL tiene que ser la de la aplicación web: empieza con https://script.google.com/macros/s/ y termina en /exec.' };
   if (cl && !m) return { error: 'Esa no es la clave. La clave son 64 letras y números y aparece en el registro del script al ejecutar «configurar». Lo que empieza con AKfy es el ID de la implementación.' };
   if (malos.length) return { error: `No reconozco el link de la carpeta de ${malos.join(' y ')}. Abrí la carpeta en Drive y copiá la dirección del navegador.` };
-  const mails = id => $v(id).split(/[\s,;]+/).map(x => x.trim().toLowerCase()).filter(Boolean), para = mails('dr-para'), cc = mails('dr-cc');
-  const malM = [...para, ...cc].filter(x => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
+  const mails = id => $v(id).split(/[\s,;]+/).map(x => x.trim().toLowerCase()).filter(Boolean), para = mails('dr-para'), cc = mails('dr-cc'), ccFijos = mails('dr-cc-fijos');
+  const malM = [...para, ...cc, ...ccFijos].filter(x => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
   if (malM.length) return { error: `No parece una casilla de mail: ${malM.join(', ')}.` };
-  const mail = { ...(c.mail || {}), para, cc, saludo: $v('dr-saludo'), firma: $v('dr-firma'), mesaResp: $v('dr-mesa-resp'), activo: !!document.getElementById('dr-mail-activo')?.checked, borrador: !!document.getElementById('dr-mail-borrador')?.checked };
+  const mail = { ...(c.mail || {}), para, cc, ccFijos, saludo: $v('dr-saludo'), firma: $v('dr-firma'), mesaResp: $v('dr-mesa-resp'), activo: !!document.getElementById('dr-mail-activo')?.checked, borrador: !!document.getElementById('dr-mail-borrador')?.checked };
   return { cfg: { ...c, url, clave: m ? m[0] : c.clave || '', ...carp, activo: !!document.getElementById('dr-activo')?.checked, desde: $v('dr-desde') || c.desde || mesActual(), mail } };
 }
 const drMsg = (t, tipo) => { const b = document.getElementById('dr-res'); if (b) b.innerHTML = `<span style="color:var(--${tipo === 'err' ? 'red' : tipo === 'ok' ? 'green' : 'text2'})">${t}</span>`; };
@@ -10436,10 +10539,17 @@ window.confirmarLiqFijoDirecto = async function(rows) {
   await fetchAll();
   loading(false);
   closeModal();
-  toast('Liquidaciones generadas', 'ok');
-  // Ofrecer descarga del Excel inmediatamente
   const mesId = rows[0]?.mes_id;
   const lugarId = rows[0]?.lugar_fijo;
+  const mesL = getMesesFijos().find(m => m.id === mesId);
+  if (mesId && lugarId && mesL && subeFijo(mesL, lugarId)) {   // con Drive conectado: sube el Excel y arma el mail a Administración, como en el Arena
+    toast('Liquidaciones generadas. Subiendo a Drive…', 'ok');
+    const r = await publicarFijo(mesId, lugarId);
+    toast('Liquidaciones generadas.' + textoPublicado(r), publicadoMal(r) ? 'err' : 'ok');
+    await go('fijos'); return;
+  }
+  toast('Liquidaciones generadas', 'ok');
+  // Ofrecer descarga del Excel inmediatamente
   if (mesId && lugarId) {
     setTimeout(() => {
       if (confirm('¿Querés descargar el Excel de la liquidación ahora?')) {
@@ -10655,7 +10765,7 @@ window.exportDetalleLugarFijo = async function(mesId, lugarId) {
   });
   const wb = new ExcelJS.Workbook();
   hojasFijosXL(wb, lugarId, lugar.nombre, filas, new Set());
-  await xlDescargar(wb, `presentes_${normExport(lugar.nombre).replace(/\s+/g,'_')}_${normExport(mes.nombre).replace(/\s+/g,'_')}.xlsx`);
+  await xlDescargar(wb, `presentes_${normExport(lugar.nombre).replace(/\s+/g,'_')}_${normExport(mes.nombre).replace(/\s+/g,'_')}.xlsx`);   // (excelLugarFijo arma el mismo libro para Drive)
   toast('Excel exportado', 'ok');
 };
 
