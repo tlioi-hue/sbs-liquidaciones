@@ -39,6 +39,9 @@ h1 b { font-weight: 700; } h1 em { font-style: normal; font-weight: 700; color: 
 section.sec { padding: 46px clamp(18px, 4vw, 44px) 10px; }
 .sec-h { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
 h2 { font-size: clamp(28px, 4vw, 48px); letter-spacing: -.03em; margin: 0; font-weight: 300; line-height: 1.05; } h2 b { font-weight: 700; }
+.anio-g + .anio-g { margin-top: 18px; }
+.anio-t { display: flex; align-items: baseline; gap: 10px; margin: 0 0 8px 2px; }
+.anio-t b { font-size: 22px; font-weight: 800; letter-spacing: -.01em; }
 .carril { display: flex; gap: 16px; overflow-x: auto; scroll-snap-type: x mandatory; padding: 4px 2px 14px; scrollbar-width: thin; scrollbar-color: #cfd6dd transparent; }
 .tj { flex: 0 0 clamp(270px, 30vw, 340px); scroll-snap-align: start; min-height: 400px; border-radius: 26px; padding: 18px; position: relative; overflow: hidden; cursor: pointer;
   background: radial-gradient(120% 80% at 80% 0%, rgba(59,130,214,.28), transparent 62%), linear-gradient(180deg, #f6f9fd, #edf2f8); border: 1px solid var(--line); display: flex; flex-direction: column; transition: transform .2s, box-shadow .2s; }
@@ -581,6 +584,18 @@ function tarjeta(x, i) {
   </article>`;
 }
 
+// Proyecciones vigentes: de meses que no terminaron y que todavía no tienen sus resultados publicados
+function proysVigentes() {
+  const h = new Date(), mesAct = `${h.getFullYear()}-${String(h.getMonth() + 1).padStart(2, '0')}`;
+  const conRes = new Set(LISTA.filter(x => x.tipo === 'mes').map(x => String(x.periodo)));
+  return LISTA.filter(x => x.tipo === 'proy' && String(x.periodo) >= mesAct && !conRes.has(String(x.periodo))).sort((a, b) => String(a.periodo).localeCompare(String(b.periodo)));
+}
+// Tarjetas agrupadas por año (el más reciente primero en resultados; en orden en proyecciones)
+function porAnio(lista, desc) {
+  const g = {}; lista.forEach(x => { const y = String(x.periodo).slice(0, 4); (g[y] = g[y] || []).push(x); });
+  return Object.keys(g).sort((a, b) => desc ? b.localeCompare(a) : a.localeCompare(b))
+    .map(y => `<div class="anio-g"><div class="anio-t rv"><b>${esc(y)}</b><span class="mono">${g[y].filter(x => x.tipo !== 'anio').length} mes${g[y].filter(x => x.tipo !== 'anio').length !== 1 ? 'es' : ''}</span></div><div class="carril">${g[y].map(tarjeta).join('')}</div></div>`).join('');
+}
 // Proyección a destacar: la del mes en curso; si no hay, la próxima; si no, la más reciente
 function proyVigente(proy) {
   const h = new Date(), mesAct = `${h.getFullYear()}-${String(h.getMonth() + 1).padStart(2, '0')}`;
@@ -591,7 +606,7 @@ function dibujar() {
   const res = LISTA.filter(x => x.tipo === 'mes').sort((a, b) => String(b.periodo).localeCompare(String(a.periodo)));
   const anios = LISTA.filter(x => x.tipo === 'anio').sort((a, b) => String(b.periodo).localeCompare(String(a.periodo)));
   const hoy = new Date(), mesAct = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}`;
-  const proy = LISTA.filter(x => x.tipo === 'proy' && String(x.periodo) >= mesAct).sort((a, b) => String(a.periodo).localeCompare(String(b.periodo)));   // las de meses terminados ya no se muestran
+  const proy = proysVigentes();   // las de meses terminados o que ya tienen sus resultados publicados no se muestran
   const ult = res[0], tu = ult ? totales(ult) : null, act = LISTA.reduce((a, x) => x.updated_at > a ? x.updated_at : a, '');
   const prox = proyVigente(proy), tp = prox ? totales(prox) : null;
   $('app').innerHTML = `
@@ -618,9 +633,9 @@ function dibujar() {
     </div>` : ''}
   </div>
   ${res.length || anios.length ? `<section class="sec" id="resultados"><div class="sec-h rv"><h2><b>Resultados</b> de cada mes</h2><span class="mono">${res.length} mes${res.length !== 1 ? 'es' : ''} publicado${res.length !== 1 ? 's' : ''}</span></div>
-    <div class="carril">${[...anios, ...res].map(tarjeta).join('')}</div></section>` : ''}
+    ${porAnio([...anios, ...res], true)}</section>` : ''}
   ${proy.length ? `<section class="sec" id="proyecciones"><div class="sec-h rv"><h2><b>Proyecciones</b> de lo que viene</h2><span class="mono">Estimaciones con los shows confirmados</span></div>
-    <div class="carril">${proy.map(tarjeta).join('')}</div></section>` : ''}
+    ${porAnio(proy, false)}</section>` : ''}
   <footer>Show Business Solutions · Documento confidencial para uso de los socios.</footer>
   ${act ? `<div class="sello">Datos propios · Actualizado ${new Date(act).toLocaleDateString('es-AR')}</div>` : ''}`;
 }
@@ -994,7 +1009,7 @@ function intro() {
   const res = LISTA.filter(x => x.tipo === 'mes').sort((a, b) => String(b.periodo).localeCompare(String(a.periodo)));
   const ult = res[0], t = ult ? totales(ult) : null;
   const _h = new Date(), _m = `${_h.getFullYear()}-${String(_h.getMonth() + 1).padStart(2, '0')}`;
-  const pv = proyVigente(LISTA.filter(x => x.tipo === 'proy' && String(x.periodo) >= _m)), tpv = pv ? totales(pv) : null;
+  const pv = proyVigente(proysVigentes()), tpv = pv ? totales(pv) : null;
   const slides = [
     `<img src="${LOGO}" alt=""><h1 style="margin:0"><b>Show Business<br>Solutions</b></h1>`,
     `<h1 style="margin:0">Portal de <b>socios</b><br><em>${palabras('Movistar Arena', 0)}</em></h1><p class="sub" style="margin-top:20px">Resultados de cada mes y proyecciones, en un solo lugar.</p>`,
