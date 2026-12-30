@@ -109,6 +109,7 @@ tr:hover td { background: var(--bg3); }
 .chip-eco   { background: #e8f5e8; color: #1a5a2e; border: 1px solid #a0d0a8; }
 .chip-sanmartin { background: #e0f5f2; color: #0f5a52; border: 1px solid #9ad4cb; }
 .chip-mafalda { background: #fbe9e5; color: #7a2a1c; border: 1px solid #e8b0a4; }
+.chip-fabrica { background: #fbf3d9; color: #6b5208; border: 1px solid #e3cf86; }
 
 /* ── Inputs ── */
 input, select, textarea { width: 100%; padding: 7px 10px; border: 1px solid var(--border2); border-radius: var(--radius); font-size: 12.5px; font-family: inherit; background: var(--bg2); color: var(--text); outline: none; transition: border-color .12s; }
@@ -1041,7 +1042,8 @@ function chipClaseArea(area) {
   if (area === 'Externos') return 'chip-ext';
   if (area === 'Movistar Arena') return 'chip-arena';
   if (area === 'Campo de Polo') return 'chip-polo';
-  if (area === 'Teatro Colón' || area === 'Fábrica Colón') return 'chip-colon';
+  if (area === 'Teatro Colón') return 'chip-colon';
+  if (area === 'Fábrica Colón') return 'chip-fabrica';
   if (area === 'Teatro San Martín') return 'chip-sanmartin';
   if (area === 'Mafalda Inmersiva') return 'chip-mafalda';
   if (area === 'Ecoparque') return 'chip-eco';
@@ -1240,7 +1242,7 @@ function gColumnas(meses) {   // meses: [{label, fact, costo, dif}]
     <div class="g-ley"><span><i style="background:${G_COL.fact}"></i>Facturado</span><span><i style="background:${G_COL.costo}"></i>Costo real</span><span style="margin-left:auto">% = margen</span></div>`;
 }
 // Mismos colores que las etiquetas de cada área (chips), en un tono medio para que se lean en los gráficos
-const COL_AREAS = { 'Movistar Arena': '#2f5b9e', 'Externos': '#c9842a', 'Ecoparque': '#2f8a4c', 'Teatro Colón': '#7a4fc0', 'Fábrica Colón': '#9a6fd8', 'Campo de Polo': '#b83a7a', 'Teatro San Martín': '#1f8a7e', 'Mafalda Inmersiva': '#b04a3a', 'Servicios Fijos': '#6b6b6b' };
+const COL_AREAS = { 'Movistar Arena': '#2f5b9e', 'Externos': '#c9842a', 'Ecoparque': '#2f8a4c', 'Teatro Colón': '#7a4fc0', 'Fábrica Colón': '#b8930f', 'Campo de Polo': '#b83a7a', 'Teatro San Martín': '#1f8a7e', 'Mafalda Inmersiva': '#b04a3a', 'Servicios Fijos': '#6b6b6b' };
 function graficosDB(mes) {
   const per = mes || null, A = fvlPorArea(per), D = datosDB(mes);
   const pag = [{ nombre: 'Movistar Arena', v: A.tot.neto, color: COL_AREAS['Movistar Arena'] }, { nombre: 'Externos', v: D.tE.neto, color: COL_AREAS.Externos },
@@ -5334,7 +5336,7 @@ const LUGARES_FIJOS = [
   { id: 'colon-teatro',  nombre: 'Teatro Colón',    posiciones: ['Boletero'], desde: '2026-12' },   // Teatro Colón (temporada de abonos), servicio aparte desde diciembre de 2026
   { id: 'campo-de-polo', nombre: 'Campo de Polo',   posiciones: ['Franquero'] },
   { id: 'teatro-san-martin', nombre: 'Teatro San Martín', posiciones: ['Boletero'], hasta: '2026-09' },   // servicio terminado: vigente hasta septiembre de 2026
-  { id: 'mafalda-inmersiva', nombre: 'Mafalda Inmersiva', posiciones: ['Boletero'], desde: '2026-10' },   // servicio nuevo: vigente desde octubre de 2026, una sola jornada
+  { id: 'mafalda-inmersiva', nombre: 'Mafalda Inmersiva', posiciones: ['Boletero'], desde: '2026-10', horas: 9 },   // vigente desde octubre de 2026, una sola jornada: el valor es por jornada de 9 hs
 ];
 // Lugares vigentes en un período (año-mes). Un lugar dado de baja se sigue mostrando en los meses anteriores a su baja,
 // uno nuevo recién desde su mes de alta (desde), y, por las dudas, en cualquier mes que tenga gente cargada en él.
@@ -5485,7 +5487,7 @@ function renderMesFijo(mes, isRRHH) {
         return `<div class="fecha-row">
           <div style="flex:1">
             <span class="chip ${chipClaseArea(l.nombre)}" style="font-weight:600">${l.nombre}</span>
-            <span style="font-size:11px;color:var(--text2)"> · ${l.posiciones.join(', ')}</span>
+            <span style="font-size:11px;color:var(--text2)"> · ${l.posiciones.join(', ')}${l.horas ? ` · valor por jornada de ${l.horas} hs` : ''}</span>
           </div>
           <span class="pill">${(n => `${n} persona${n !== 1 ? 's' : ''}`)(personasALiquidar(pres, liqL))}</span>
           <span class="pill">${pres.reduce((s,p)=>s+(p.jornadas||0),0)} jornadas</span>
@@ -8951,7 +8953,7 @@ const FIJO_MAIL = {
   'teatro-colon': { titulo: 'Fábrica Colón', frase: mes => `al mes de ${mes} de los boleteros eventuales de Fábrica Colón` },
   'colon-teatro': { titulo: 'Teatro Colón', frase: mes => `al mes de ${mes} de los boleteros eventuales del Teatro Colón` },
   'campo-de-polo': { titulo: 'Campo de Polo', frase: mes => `a los franqueros del Campo de Polo del mes de ${mes}` },
-  'mafalda-inmersiva': { titulo: 'Mafalda Inmersiva', frase: mes => `a los boleteros de Mafalda Inmersiva del mes de ${mes}` },
+  'mafalda-inmersiva': { titulo: 'Mafalda Inmersiva', frase: mes => `a los boleteros de Mafalda Inmersiva del mes de ${mes} (el valor es por jornada de 9 hs)` },
 };
 const CC_FIJOS = ['maguiar@show-bs.com', 'agorena@show-bs.com', 'eguerrero@show-bs.com'];
 const fijoLugar = id => LUGARES_FIJOS.find(l => l.id === id);
@@ -8996,7 +8998,7 @@ async function subirFijoDrive(mesId, lugarId) {
 function avisoFijo(mes, lugarId, dr) {
   const per = mesYM(mes), mesMinu = per ? mesMin(per) : String(mes.nombre || '').toLowerCase();
   const frase = FIJO_MAIL[lugarId]?.frase(mesMinu) || `al personal de ${fijoLugar(lugarId)?.nombre || ''} del mes de ${mesMinu}`;
-  return { asunto: sinXlsx(dr.archivo), parrafos: [`Adjunto la liquidación correspondiente ${esc2(frase)} para revisar.`, aLink(dr.url, sinXlsx(dr.archivo)), 'Cualquier cosa lo vemos, saludos.'] };
+  return { asunto: sinXlsx(dr.archivo), parrafos: [`Adjunto la liquidación correspondiente ${esc2(frase)} para revisar.`, aLink(dr.url, sinXlsx(dr.archivo)), 'Cualquier cosa lo vemos, slds.'] };   // como los que se mandaban a mano
 }
 async function enviarAvisoFijo(mesId, lugarId) {
   const meses = getMesesFijos(), m = meses.find(z => z.id === mesId), dr = fijoDriveDe(m, lugarId);
@@ -10722,7 +10724,7 @@ function hojasFijosXL(wb, lugarId, lugarNombre, filas, usados) {
     let unico = nom, n = 2; while (usados.has(unico)) unico = `${nom.slice(0, 27)} (${n++})`; usados.add(unico);
     const ws = wb.addWorksheet(unico);
     const cabJ = cl ? [cl[0], cl[1]].map((c, i) => { const v = i ? v2 : v1; return rotuloJornadaXL(c) + (v ? ` (${fmtValorXL(v)})` : ''); })
-                    : ['Jornadas' + (v1 ? ` (${fmtValorXL(v1)})` : '')];
+                    : [(LUGARES_FIJOS.find(l => l.id === lugarId)?.horas ? `Jornadas ${LUGARES_FIJOS.find(l => l.id === lugarId).horas}hs` : 'Jornadas') + (v1 ? ` (${fmtValorXL(v1)})` : '')];   // ej. Mafalda: Jornadas 9hs
     const header = ['CUIL', 'Apellido y nombre', 'CBU', 'Lugar', 'Período', 'Posición', ...cabJ, 'Total ($)'];
     const colTot = header.length;
     [16, 26, 26, 18, 16, 14, ...cabJ.map(() => 24), 16].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
